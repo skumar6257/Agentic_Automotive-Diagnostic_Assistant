@@ -15,6 +15,12 @@ if "last_telemetry" not in st.session_state:
     st.session_state["last_telemetry"] = None
 if "last_plan" not in st.session_state:
     st.session_state["last_plan"] = None
+if "thread_id" not in st.session_state:
+    st.session_state["thread_id"] = None
+if "hitl_pending" not in st.session_state:
+    st.session_state["hitl_pending"] = None
+if "order_confirmation" not in st.session_state:
+    st.session_state["order_confirmation"] = None
 
 
 # ==========================================
@@ -76,12 +82,13 @@ with st.sidebar:
 
 # Main Form
 with st.form("diagnostic_form"):
-    col1, col2 = st.columns(2)
+    col1, col2, col3 = st.columns([2, 1, 1])
     with col1:
         vehicle_info = st.text_input("Vehicle Info", value="2018 Toyota Camry", placeholder="e.g. 2018 Toyota Camry")
-    
     with col2:
         dtc_code = st.text_input("DTC Code", value="P0300", placeholder="e.g. P0300")
+    with col3:
+        location = st.text_input("Shop City (Weather MCP)", value="Detroit", placeholder="e.g. Detroit")
     
     symptoms = st.text_area(
         "Symptoms & Customer Notes", 
@@ -101,6 +108,7 @@ if submit:
                     "vehicle_info": vehicle_info,
                     "dtc_code": dtc_code,
                     "symptoms": symptoms,
+                    "location": location or "Detroit",
                     "deployment_mode": deployment_mode,
                     "model_name": model_name
                 }
@@ -123,27 +131,78 @@ if submit:
                 if response.status_code == 200:
                     data = response.json()
 
-                    # Save telemetry to session state for sidebar persistence
+                    # Save telemetry and HITL state to session state for persistence across reruns
                     st.session_state["last_telemetry"] = data.get("telemetry")
                     st.session_state["last_plan"] = data.get("diagnostic_plan", "No plan returned.")
+                    st.session_state["thread_id"] = data.get("thread_id")
+                    st.session_state["hitl_pending"] = data.get("hitl_pending")
+                    st.session_state["order_confirmation"] = data.get("order_confirmation")
+                    st.session_state["last_api_url"] = api_url
                     st.rerun()
-
-                    st.subheader("📋 Verified Diagnostic Plan")
-                    st.markdown(data.get("diagnostic_plan", "No plan returned."))
-
-                    # # Quick Summary Metrics above feedback
-                    # t = data.get("telemetry", {})
-                    # u = t.get("token_usage", {})
-                    # c1, c2, c3 = st.columns(3)
-                    # c1.info(f"🪙 **Tokens**: {u.get('total_tokens', 0):,}")
-                    # c2.info(f"💰 **Est. Cost**: ${u.get('estimated_cost_usd', 0.0):.5f}" if deployment_mode == "CLOUD" else "💰 **Est. Cost**: $0.0000 (Local)")
-                    # c3.info(f"⚡ **Total Time**: {t.get('total_latency_ms', 0):.0f} ms")
 
                 else:
                     st.error(f"Backend Error: {response.text}")
 
             except Exception as e:
                 st.error(f"Failed to connect to backend. True Error: {str(e)}")
+
+# HITL Authorization Gate (must stay OUTSIDE 'if submit:' so it renders after st.rerun())
+pending = st.session_state.get("hitl_pending")
+if pending and st.session_state.get("thread_id"):
+    st.warning("### ⚠️ Human-in-the-Loop (HITL) Authorization Required")
+    st.markdown(
+        f"**{pending.get('message')}**\n\n"
+        f"- **OEM Part:** {pending.get('part_name')} (`{pending.get('part_number')}`)\n"
+        f"- **Unit Price:** `${pending.get('unit_price_usd', 0.0):.2f}` | "
+        f"**In Stock:** `{pending.get('stock_qty', 0)}` | **Bin:** `{pending.get('warehouse_bin')}`"
+    )
+    col_app, col_rej = st.columns(2)
+    resume_url = st.session_state.get("last_api_url", "http://localhost:8000/diagnose").replace("/diagnose", "/diagnose/resume")
+
+    with col_app:
+        if st.button("✅ Approve & Reserve Part", type="primary", use_container_width=True):
+            res = requests.post(resume_url, json={
+                "thread_id": st.session_state["thread_id"],
+                "approved": True,
+                "deployment_mode": deployment_mode,
+                "model_name": model_name,
+            })
+            if res.status_code == 200:
+                rdata = res.json()
+                st.session_state["last_plan"] = rdata.get("diagnostic_plan")
+                st.session_state["last_telemetry"] = rdata.get("telemetry")
+                st.session_state["order_confirmation"] = rdata.get("order_confirmation")
+                st.session_state["hitl_pending"] = None
+                st.rerun()
+            else:
+                st.error(f"Resume Error: {res.text}")
+
+    with col_rej:
+        if st.button("❌ Reject Part Order", use_container_width=True):
+            res = requests.post(resume_url, json={
+                "thread_id": st.session_state["thread_id"],
+                "approved": False,
+                "deployment_mode": deployment_mode,
+                "model_name": model_name,
+            })
+            if res.status_code == 200:
+                rdata = res.json()
+                st.session_state["last_plan"] = rdata.get("diagnostic_plan")
+                st.session_state["last_telemetry"] = rdata.get("telemetry")
+                st.session_state["order_confirmation"] = rdata.get("order_confirmation")
+                st.session_state["hitl_pending"] = None
+                st.rerun()
+            else:
+                st.error(f"Resume Error: {res.text}")
+
+# Display Order Receipt if approved
+order = st.session_state.get("order_confirmation")
+if order and order.get("success"):
+    st.success(
+        f"📦 **Purchase Order #{order.get('order_id')} Confirmed:** "
+        f"{order.get('part_name')} (`{order.get('part_number')}`) — "
+        f"`{order.get('status')}` (${order.get('total_cost_usd', 0):.2f})"
+    )
 
 # Display Verified Plan and Telemetry Banner (persists across reruns)
 if st.session_state.get("last_plan"):
@@ -156,6 +215,3 @@ if st.session_state.get("last_plan"):
     c1.info(f"🪙 **Tokens**: {u.get('total_tokens', 0):,}")
     c2.info(f"💰 **Est. Cost**: ${u.get('estimated_cost_usd', 0.0):.5f}" if deployment_mode == "CLOUD" else "💰 **Est. Cost**: $0.0000 (Local)")
     c3.info(f"⚡ **Total Time**: {t.get('total_latency_ms', 0):.0f} ms")
-
-
-                

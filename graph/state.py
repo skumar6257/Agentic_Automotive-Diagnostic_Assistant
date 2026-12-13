@@ -21,6 +21,14 @@ class DiagnosticState(TypedDict):
     # From Web Search Agent
     web_search_results: str
 
+    # Phase 4: MCP Tool Context & HITL Authorization
+    location: str                           # City/location for Weather MCP (default: "Detroit")
+    ambient_weather: Dict[str, Any]         # Telemetry from Weather MCP Server
+    parts_inventory: List[Dict[str, Any]]   # Matching parts from SQLite Parts MCP Server
+    pending_part_order: Dict[str, Any]      # High-value/out-of-stock part requiring HITL approval
+    hitl_status: str                        # "NOT_REQUIRED", "PENDING", "APPROVED", "REJECTED"
+    order_confirmation: Dict[str, Any]      # Result from reserve_part_order MCP tool
+
     # Agent Reasoning (Phase 3 Multi-Agent)
     supervisor_decision: str                # "ELECTRICAL", "MECHANICAL", or "BOTH"
     electrical_report: str                  # Technical findings from Electrical Specialist
@@ -36,6 +44,7 @@ class DiagnosticState(TypedDict):
     is_approved: bool         # True = Critique agent verified the repair plan
     requires_more_info: bool  # True = Critique found missing manuals/specs
     query_complexity: str     # "SIMPLE" (direct flash response) or "COMPLEX" (full RAG workflow)
+    replan_count: int         # Number of critique reflection attempts completed
 
     # Telemetry & Observability
     node_latencies: Dict[str, float]  # Execution time per node in milliseconds, e.g. {"planner": 1240.5}

@@ -1,5 +1,6 @@
 import os
 import sys
+import uuid
 # Ensure project root is always in sys.path regardless of execution directory
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 if PROJECT_ROOT not in sys.path:
@@ -8,6 +9,7 @@ if PROJECT_ROOT not in sys.path:
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any
+from langgraph.types import Command
 from graph.workflow import build_workflow
 from infra.factory import factory
 
@@ -20,8 +22,16 @@ class DiagnosticRequest(BaseModel):
     vehicle_info: str = Field(..., example="2018 Toyota Camry")
     dtc_code: str = Field(..., example="P0300")
     symptoms: str = Field(..., example="Engine misfire, rough idle, check engine light flashing.")
-    deployment_mode: str = Field("CLOUD", example="CLOUD")  # "CLOUD" or "OFFLINE"
-    model_name: Optional[str] = Field(None, example="gemini-2.5-pro")  # UI override
+    location: Optional[str] = Field("Detroit", example="Detroit")
+    thread_id: Optional[str] = None
+    deployment_mode: str = Field("CLOUD", example="CLOUD")
+    model_name: Optional[str] = Field(None, example="gemini-2.5-pro")
+
+class ResumeRequest(BaseModel):
+    thread_id: str
+    approved: bool
+    deployment_mode: str = Field("OFFLINE", example="OFFLINE")
+    model_name: Optional[str] = None
 
 class TokenUsageSchema(BaseModel):
     prompt_tokens: int = 0
@@ -37,9 +47,59 @@ class TelemetrySchema(BaseModel):
 
 class DiagnosticResponse(BaseModel):
     status: str
+    thread_id: str
     deployment_mode: str
     diagnostic_plan: str
     telemetry: TelemetrySchema
+    hitl_pending: Optional[Dict[str, Any]] = None
+    order_confirmation: Optional[Dict[str, Any]] = None
+
+def _build_response(final_state: Dict[str, Any], thread_id: str, deployment_mode: str, model_name: Optional[str]) -> DiagnosticResponse:
+    """Shared response formatter for both /diagnose and /diagnose/resume."""
+    node_latencies = final_state.get("node_latencies") or {}
+    total_latency_ms = final_state.get("total_latency_ms", 0.0)
+    raw_token_usage = final_state.get("token_usage") or {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "estimated_cost_usd": 0.0,
+        "model_name": model_name or "none",
+    }
+
+    telemetry = TelemetrySchema(
+        node_latencies=node_latencies,
+        total_latency_ms=total_latency_ms,
+        token_usage=TokenUsageSchema(
+            prompt_tokens=raw_token_usage.get("prompt_tokens", 0),
+            completion_tokens=raw_token_usage.get("completion_tokens", 0),
+            total_tokens=raw_token_usage.get("total_tokens", 0),
+            estimated_cost_usd=raw_token_usage.get("estimated_cost_usd", 0.0),
+            model_name=raw_token_usage.get("model_name", model_name or "unknown"),
+        ),
+    )
+
+    interrupts = final_state.get("__interrupt__") or []
+    if interrupts:
+        interrupt_payload = interrupts[0].value if hasattr(interrupts[0], "value") else interrupts[0]
+        return DiagnosticResponse(
+            status="awaiting_approval",
+            thread_id=thread_id,
+            deployment_mode=deployment_mode,
+            diagnostic_plan=final_state.get("verified_plan") or final_state.get("preliminary_plan") or "Awaiting technician authorization...",
+            telemetry=telemetry,
+            hitl_pending=interrupt_payload,
+            order_confirmation=None,
+        )
+
+    return DiagnosticResponse(
+        status="success",
+        thread_id=thread_id,
+        deployment_mode=deployment_mode,
+        diagnostic_plan=final_state.get("verified_plan", "No plan generated."),
+        telemetry=telemetry,
+        hitl_pending=None,
+        order_confirmation=final_state.get("order_confirmation"),
+    )
 
 # ==========================================
 # API ENDPOINTS
@@ -48,62 +108,49 @@ class DiagnosticResponse(BaseModel):
 @app.post("/diagnose", response_model=DiagnosticResponse)
 def diagnose(req: DiagnosticRequest):
     """
-    Executes the multi-agent diagnostic graph and returns the verified plan
-    along with full execution latency and token economics telemetry.
+    Executes the multi-agent diagnostic graph. May return status='awaiting_approval'
+    if HITL authorization is required for a high-value or backordered OEM part.
     """
     try:
-        # Dynamically override the factory's deployment mode for this request!
         factory.deployment_mode = req.deployment_mode
         factory.model_override = req.model_name
         os.environ["DEPLOYMENT_MODE"] = req.deployment_mode
 
-        # Build the graph pipeline
         workflow = build_workflow()
-        
+        thread_id = req.thread_id or str(uuid.uuid4())
         initial_state = {
             "vehicle_info": req.vehicle_info,
             "dtc_code": req.dtc_code,
-            "symptoms": req.symptoms
+            "symptoms": req.symptoms,
+            "location": req.location or "Detroit",
         }
-        
-        config = {"recursion_limit": 20}
-        
-        # Execute the agentic workflow
+        config = {"recursion_limit": 40, "configurable": {"thread_id": thread_id}}
+
         final_state = workflow.invoke(initial_state, config)
-        
-        # Extract the verified plan
-        plan = final_state.get("verified_plan", "No plan generated.")
-        
-        # Extract Telemetry (with safe fallbacks)
-        node_latencies = final_state.get("node_latencies") or {}
-        total_latency_ms = final_state.get("total_latency_ms", 0.0)
+        return _build_response(final_state, thread_id, req.deployment_mode, req.model_name)
 
-        raw_token_usage = final_state.get("token_usage") or {
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "total_tokens": 0,
-            "estimated_cost_usd": 0.0,
-            "model_name": req.model_name or "none"
-        }
+    except Exception as e:
+        import traceback
+        error_details = traceback.format_exc()
+        raise HTTPException(status_code=500, detail=f"{str(e)} || Traceback: {error_details}")
 
-        telemetry = TelemetrySchema(
-            node_latencies=node_latencies,
-            total_latency_ms=total_latency_ms,
-            token_usage=TokenUsageSchema(
-                prompt_tokens=raw_token_usage.get("prompt_tokens", 0),
-                completion_tokens=raw_token_usage.get("completion_tokens", 0),
-                total_tokens=raw_token_usage.get("total_tokens", 0),
-                estimated_cost_usd=raw_token_usage.get("estimated_cost_usd", 0.0),
-                model_name=raw_token_usage.get("model_name", req.model_name or "unknown")
-            )
-        )
 
-        return DiagnosticResponse(
-            status="success",
-            deployment_mode=req.deployment_mode,
-            diagnostic_plan=plan,
-            telemetry=telemetry
-        )
+@app.post("/diagnose/resume", response_model=DiagnosticResponse)
+def resume_diagnosis(req: ResumeRequest):
+    """
+    Resumes a paused HITL LangGraph checkpoint after technician Approves or Rejects.
+    """
+    try:
+        factory.deployment_mode = req.deployment_mode
+        factory.model_override = req.model_name
+        os.environ["DEPLOYMENT_MODE"] = req.deployment_mode
+
+        workflow = build_workflow()
+        config = {"recursion_limit": 40, "configurable": {"thread_id": req.thread_id}}
+
+        final_state = workflow.invoke(Command(resume={"approved": req.approved}), config)
+        return _build_response(final_state, req.thread_id, req.deployment_mode, req.model_name)
+
     except Exception as e:
         import traceback
         error_details = traceback.format_exc()

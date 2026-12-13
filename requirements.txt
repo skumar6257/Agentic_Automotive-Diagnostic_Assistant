@@ -21,3 +21,4 @@ fastapi==0.142.2
 uvicorn==0.54.0
 streamlit==1.65.0
 ddgs>=9.16.0
+mcp>=2.0.0

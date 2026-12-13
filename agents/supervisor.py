@@ -85,7 +85,7 @@ MANDATORY INSTRUCTIONS:
 - First, write a private <thought>...</thought> block where you reconcile conflicting steps and discard redundant instructions.
 - After </thought>, write the clear, numbered diagnostic plan incorporating torque specs and manual details.
 - Incorporate any previous critique feedback if provided!"""),
-        ("human", """Vehicle: {vehicle}
+                ("human", """Vehicle: {vehicle}
 DTC: {dtc}
 Customer Symptoms: {symptoms}
 [Electrical Specialist Report]
@@ -94,11 +94,15 @@ Customer Symptoms: {symptoms}
 {mechanical}
 [OEM Manuals Context]
 {manuals}
+[Shop Parts Inventory (MCP)]
+{parts_inventory}
+[Ambient Weather Telemetry (MCP)]
+{ambient_weather}
 [Web Fallback Results]
 {web_results}
 [Previous Critique Feedback]
 {feedback}
-Draft the consolidated Master Diagnostic Plan:""")
+Draft the consolidated Master Diagnostic Plan (reference exact OEM part numbers/bins if available):""")
     ])
     llm = get_llm(tier="reasoning")
     chain = prompt | llm
@@ -109,6 +113,8 @@ Draft the consolidated Master Diagnostic Plan:""")
         "electrical": electrical_report,
         "mechanical": mechanical_report,
         "manuals": state.get("retrieved_manuals", []),
+        "parts_inventory": state.get("parts_inventory", []),
+        "ambient_weather": state.get("ambient_weather", {}),
         "web_results": state.get("web_search_results", "None"),
         "feedback": state.get("critique_feedback", "None")
     })

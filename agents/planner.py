@@ -154,22 +154,27 @@ def critique_agent(state: dict):
     llm = get_llm(tier="reasoning")
 
     prompt = ChatPromptTemplate.from_messages([
-        ("system", """You are a Senior Automotive Quality & Safety Inspector.
-        Your responsibility is to mathematically evaluate the proposed diagnostic plan against the official OEM repair manuals.
+                ("system", """You are a Senior Automotive Quality & Safety Inspector.
+        Your responsibility is to mathematically evaluate the proposed diagnostic plan against ALL provided verified sources:
+        (1) Official OEM Manuals Context, (2) Web Search OEM Excerpts, and (3) Verified Shop Parts Inventory (MCP).
         EVALUATION CRITERIA (1-10 Scale):
-        - 9-10 (Flawless): Plan strictly matches official manual procedures, includes exact OEM torque specs (e.g. ft-lbs or Nm), proper safety pre-checks (e.g. battery disconnect), and has ZERO hallucinations.
-        - 8 (Acceptable): Plan is factually accurate, safe, and logical. If official manuals are brief, it safely advises the technician without hallucinating specs.
-        - 1-7 (Rejected): Plan hallucinated torque specs, missed critical safety warnings (e.g. high-voltage or fuel depressurization), or contradicts OEM manuals.
+        - 9-10 (Flawless): Plan accurately reflects the provided manuals, web search excerpts, and MCP part numbers/prices, includes proper safety pre-checks (e.g. battery disconnect), and has ZERO hallucinations.
+        - 8 (Acceptable): Plan is factually accurate, safe, and logical. If manuals/web excerpts lack exact torque numbers, it safely advises consulting OEM specs without fabricating numbers.
+        - 1-7 (Rejected): Plan fabricated torque specs not in any source, missed critical safety warnings, or contradicts provided OEM/web sources.
         MANDATORY INSTRUCTIONS:
         1. First, provide your reasoning inside private <thought>...</thought> tags:
-        - Audit each step against the provided manual excerpts.
-        - Point out any hallucinated torque specs or skipped safety steps.
+        - Audit each step against Official Manuals, Web Search Excerpts, and MCP Inventory.
+        - Point out any fabricated torque specs or skipped safety steps.
         2. After </thought>, your output MUST follow this exact format:
         SCORE: <integer between 1 and 10>
         STATUS: <APPROVED if score >= 8 else REJECTED>
         FEEDBACK: <Actionable advice on what must be corrected or why it passed>"""),
         ("human", """Official OEM Manuals Context:
         {manuals}
+        Web Search OEM Excerpts (if any):
+        {web_results}
+        Verified Shop Parts Inventory (MCP):
+        {parts_inventory}
         Proposed Diagnostic Plan:
         {plan}
         Audit and score the plan:""")
@@ -179,6 +184,8 @@ def critique_agent(state: dict):
 
     response = chain.invoke({
         "manuals": state.get("retrieved_manuals", []),
+        "web_results": state.get("web_search_results", "None"),
+        "parts_inventory": state.get("parts_inventory", []),
         "plan": state.get("preliminary_plan")
     })
 
@@ -191,11 +198,15 @@ def critique_agent(state: dict):
     state["reasoning_traces"]["critique"] = thought_trace
     state["critique_feedback"] = feedback
 
+    # Increment persisted replan counter inside the node
+    replan_count = state.get("replan_count", 0) + 1
+    state["replan_count"] = replan_count
+
     # Extract numeric score using regex
     score_match = re.search(r"SCORE:\s*(\d+)", feedback, re.IGNORECASE)
     critic_score = int(score_match.group(1)) if score_match else 7
     state["critic_score"] = critic_score
-    print(f"-> [Critique Agent] Quality Score: {critic_score}/10")
+    print(f"-> [Critique Agent] Quality Score: {critic_score}/10 (Pass {replan_count}/2)")
     # Routing evaluation: Threshold is 8/10
     if critic_score >= 8 or "STATUS: APPROVED" in feedback.upper():
         state["is_approved"] = True
@@ -203,6 +214,11 @@ def critique_agent(state: dict):
         # Append verified badge with score to final plan
         state["verified_plan"] = f"### 🛡️ Verified Diagnostic Plan (Quality Score: {critic_score}/10)\n\n" + state["preliminary_plan"]
         print(f"-> [Critique Agent] Plan PASSED with score {critic_score}/10.")
+    elif replan_count >= 2:
+        state["is_approved"] = True
+        state["requires_more_info"] = False
+        state["verified_plan"] = f"### ⚠️ Best-Effort Diagnostic Plan (Quality Score: {critic_score}/10)\n\n" + state.get("preliminary_plan", "")
+        print(f"-> [Critique Agent] Max reflection passes reached (2/2). Finalizing best-effort plan.")
     else:
         state["is_approved"] = False
         state["requires_more_info"] = True

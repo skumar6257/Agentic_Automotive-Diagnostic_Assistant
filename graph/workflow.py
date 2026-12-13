@@ -7,6 +7,7 @@ import os
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from langgraph.graph import StateGraph, END
+from langgraph.checkpoint.memory import MemorySaver
 from graph.state import DiagnosticState
 from agents.retrievers import query_vector_agent, query_graph_agent
 from agents.planner import diagnostic_planner_agent, critique_agent
@@ -17,7 +18,11 @@ from agents.hyde import hyde_expansion_agent
 from agents.reranker import cross_encoder_rerank_agent
 from agents.specialists import electrical_specialist_agent,mechanical_specialist_agent
 from agents.supervisor import supervisor_agent,master_synthesizer_agent
+from agents.mcp_tools import mcp_tool_agent, hitl_authorization_node
 import time
+
+# Singleton checkpointer shared across /diagnose and /diagnose/resume requests
+CHECKPOINTER = MemorySaver()
 
 def timed_node(node_name: str, node_func):
     """
@@ -68,7 +73,10 @@ def build_workflow():
     workflow.add_node("hyde_expansion", timed_node("hyde_expansion", hyde_expansion_agent))
     workflow.add_node("vector_retriever", timed_node("vector_retriever", query_vector_agent))
     workflow.add_node("reranker", timed_node("reranker", cross_encoder_rerank_agent))
-    
+
+    # Phase 4 MCP Tool Node
+    workflow.add_node("mcp_tools", timed_node("mcp_tools", mcp_tool_agent))
+    workflow.add_node("hitl_gate", timed_node("hitl_gate", hitl_authorization_node))
     
     # Phase 3 Multi-Agent Nodes
     workflow.add_node("supervisor", timed_node("supervisor", supervisor_agent))
@@ -118,7 +126,8 @@ def build_workflow():
     workflow.add_edge("graph_retriever", "hyde_expansion")
     workflow.add_edge("hyde_expansion", "vector_retriever")
     workflow.add_edge("vector_retriever", "reranker")
-    workflow.add_edge("reranker", "supervisor")
+    workflow.add_edge("reranker", "mcp_tools")
+    workflow.add_edge("mcp_tools", "supervisor")
 
     # 6. Supervisor Specialist Dispatch Routing
     def supervisor_dispatch_router(state: DiagnosticState):
@@ -161,42 +170,34 @@ def build_workflow():
     workflow.add_edge("mechanical_specialist", "master_synthesizer")
     workflow.add_edge("master_synthesizer", "critique")
 
-    # After a web search, return to supervisor to reassess
-    workflow.add_edge("web_search", "supervisor")
+    # After a web search, feed excerpts straight into Master Synthesizer
+    workflow.add_edge("web_search", "master_synthesizer")
     
-    # 7. Quality Critique & Reflection Loop (Score >= 8, Max 1 Replan Loop)
+    # 7. Quality Critique & Reflection Loop (Pure read-only router)
     def critique_routing_logic(state: DiagnosticState):
-        retries = state.get("replan_count", 0)
-
         if state.get("is_approved"):
-            print("-> ROUTING: Plan Approved by Inspector (Score >= 8). Ending workflow.")
+            print("-> ROUTING: Plan finalized. Proceeding to HITL Gate.")
             return "end"
         elif state.get("requires_more_info") and not state.get("web_search_results"):
             print("-> ROUTING: Missing info in manuals. Routing to Web Search Fallback.")
             return "web_search"
-        elif retries < 1:
-            state["replan_count"] = retries + 1
-            print(f"-> ROUTING: Plan Rejected (Attempt {retries + 1}/2). Looping back to Supervisor with critique.")
-            return "replan"
         else:
-            print("-> ROUTING: Max reflection loops reached (1/1). Finalizing best-effort plan.")
-            # Safeguard: Finalize plan with inspector score badge so pipeline terminates cleanly
-            state["is_approved"] = True
-            critic_score = state.get("critic_score", 6)
-            state["verified_plan"] = f"### ⚠️ Best-Effort Diagnostic Plan (Quality Score: {critic_score}/10)\n\n" + state.get("preliminary_plan", "")
-            return "end"
+            print("-> ROUTING: Plan Rejected. Looping back to Master Synthesizer with critique.")
+            return "replan"
 
     # Hook the conditional logic to the output of the Critique node
     workflow.add_conditional_edges(
         "critique",
         critique_routing_logic,
         {
-            "end": END,
+            "end": "hitl_gate",
             "web_search": "web_search",
-            "replan": "supervisor"
+            "replan": "master_synthesizer"
         }
     )
+    
+    workflow.add_edge("hitl_gate", END)
 
     # Compile the graph into a runnable application
-    app = workflow.compile()
+    app = workflow.compile(checkpointer=CHECKPOINTER)
     return app

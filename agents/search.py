@@ -15,32 +15,47 @@ def web_search_agent(state: dict) -> dict:
 
     vehicle = state.get("vehicle_info", "")
     dtc = state.get("dtc_code", "")
-    query = f"{vehicle} {dtc} diagnostic steps repair manual torque specs"
+    # Try detailed query first, then progressively broader queries if ddgs returns empty
+    candidate_queries = [
+        f"{vehicle} {dtc} diagnostic steps torque specs".strip(),
+        f"{vehicle} {dtc}".strip(),
+        f"{dtc} automotive diagnostic repair steps".strip(),
+    ]
 
-    print(f"Executing search: {query}")
     results = ""
+    last_error = None
 
     try:
-        # Support both the new 'ddgs' package and classic 'duckduckgo_search'
         try:
             from ddgs import DDGS
         except ImportError:
             from duckduckgo_search import DDGS
 
-        with DDGS() as ddgs:
-            search_hits = list(ddgs.text(query, max_results=3))
-            if search_hits:
-                formatted = []
-                for hit in search_hits:
-                    title = hit.get("title", "OEM Source")
-                    body = hit.get("body", "")
-                    href = hit.get("href", "")
-                    formatted.append(f"Source: {title} ({href})\nExcerpt: {body}")
-                results = "\n\n".join(formatted)
-                print(f"-> [Web Search Agent] Successfully retrieved {len(search_hits)} external excerpts.")
-            else:
-                results = "No relevant online repair manuals found."
-                print("-> [Web Search Agent] No direct web hits found.")
+        for q in candidate_queries:
+            if not q:
+                continue
+            print(f"Executing search: {q}")
+            try:
+                with DDGS() as ddgs:
+                    search_hits = list(ddgs.text(q, max_results=3))
+                if search_hits:
+                    formatted = []
+                    for hit in search_hits:
+                        title = hit.get("title", "OEM Source")
+                        body = hit.get("body", "")
+                        href = hit.get("href", "")
+                        formatted.append(f"Source: {title} ({href})\nExcerpt: {body}")
+                    results = "\n\n".join(formatted)
+                    print(f"-> [Web Search Agent] Successfully retrieved {len(search_hits)} external excerpts.")
+                    break
+            except Exception as inner_err:
+                last_error = inner_err
+                print(f"-> [Web Search Agent] Query '{q}' returned notice: {inner_err}. Trying broader query...")
+
+        if not results:
+            msg = f"No external web results found ({last_error}). Diagnostic synthesis will proceed using internal OEM knowledge."
+            print(f"-> [Web Search Agent] {msg}")
+            results = msg
 
     except Exception as e:
         print(f"-> [Web Search Agent] Search notice: {e}. Proceeding with internal knowledge.")
