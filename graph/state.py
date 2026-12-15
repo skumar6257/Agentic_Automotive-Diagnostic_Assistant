@@ -29,6 +29,11 @@ class DiagnosticState(TypedDict):
     hitl_status: str                        # "NOT_REQUIRED", "PENDING", "APPROVED", "REJECTED"
     order_confirmation: Dict[str, Any]      # Result from reserve_part_order MCP tool
 
+    # Phase 5: Persistent Semantic Memory (Mem0)
+    technician_id: str                      # Scopes Mem0 recall/store per technician profile
+    technician_note: str                    # Optional preference/note to store in Mem0
+    long_term_memories: List[str]           # Past repairs & preferences recalled from Mem0
+
     # Agent Reasoning (Phase 3 Multi-Agent)
     supervisor_decision: str                # "ELECTRICAL", "MECHANICAL", or "BOTH"
     electrical_report: str                  # Technical findings from Electrical Specialist

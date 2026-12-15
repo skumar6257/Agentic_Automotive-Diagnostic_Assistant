@@ -84,25 +84,27 @@ Structure the final plan into 3 logical phases:
 MANDATORY INSTRUCTIONS:
 - First, write a private <thought>...</thought> block where you reconcile conflicting steps and discard redundant instructions.
 - After </thought>, write the clear, numbered diagnostic plan incorporating torque specs and manual details.
-- Incorporate any previous critique feedback if provided!"""),
+- Incorporate any previous critique feedback if provided! Respect any recalled technician preferences or past repair history from Mem0!"""),
                 ("human", """Vehicle: {vehicle}
-DTC: {dtc}
-Customer Symptoms: {symptoms}
-[Electrical Specialist Report]
-{electrical}
-[Mechanical Specialist Report]
-{mechanical}
-[OEM Manuals Context]
-{manuals}
-[Shop Parts Inventory (MCP)]
-{parts_inventory}
-[Ambient Weather Telemetry (MCP)]
-{ambient_weather}
-[Web Fallback Results]
-{web_results}
-[Previous Critique Feedback]
-{feedback}
-Draft the consolidated Master Diagnostic Plan (reference exact OEM part numbers/bins if available):""")
+        DTC: {dtc}
+        Customer Symptoms: {symptoms}
+        [Long-Term Shop & Technician Memory (Mem0)]
+        {long_term_memories}
+        [Electrical Specialist Report]
+        {electrical}
+        [Mechanical Specialist Report]
+        {mechanical}
+        [OEM Manuals Context]
+        {manuals}
+        [Shop Parts Inventory (MCP)]
+        {parts_inventory}
+        [Ambient Weather Telemetry (MCP)]
+        {ambient_weather}
+        [Web Fallback Results]
+        {web_results}
+        [Previous Critique Feedback]
+        {feedback}
+        Draft the consolidated Master Diagnostic Plan (reference exact OEM part numbers/bins if available):""")
     ])
     llm = get_llm(tier="reasoning")
     chain = prompt | llm
@@ -110,6 +112,7 @@ Draft the consolidated Master Diagnostic Plan (reference exact OEM part numbers/
         "vehicle": state.get("vehicle_info", ""),
         "dtc": state.get("dtc_code", ""),
         "symptoms": state.get("symptoms", ""),
+        "long_term_memories": state.get("long_term_memories", []),
         "electrical": electrical_report,
         "mechanical": mechanical_report,
         "manuals": state.get("retrieved_manuals", []),

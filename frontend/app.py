@@ -21,6 +21,10 @@ if "hitl_pending" not in st.session_state:
     st.session_state["hitl_pending"] = None
 if "order_confirmation" not in st.session_state:
     st.session_state["order_confirmation"] = None
+if "saved_threads" not in st.session_state:
+    st.session_state["saved_threads"] = []
+if "recalled_memories" not in st.session_state:
+    st.session_state["recalled_memories"] = []
 
 
 # ==========================================
@@ -47,6 +51,45 @@ with st.sidebar:
             ("gemini-2.5-pro", "gemini-1.5-flash-001", "gemini-1.0-pro"),
             index=0
         )
+
+    # Multi-Day Persistent Session Resume Panel
+    st.divider()
+    st.header("🗂️ Saved Repair Sessions")
+    base_api_url = os.getenv("CLOUD_API_URL") if deployment_mode == "CLOUD" else os.getenv("LOCAL_API_URL", "http://localhost:8000/diagnose")
+    threads_url = (base_api_url or "http://localhost:8000/diagnose").replace("/diagnose", "/threads")
+
+    if st.button("🔄 Refresh Sessions", use_container_width=True):
+        try:
+            r = requests.get(threads_url, timeout=5)
+            if r.status_code == 200:
+                st.session_state["saved_threads"] = r.json().get("threads", [])
+        except Exception as ex:
+            st.error(f"Could not fetch sessions: {ex}")
+
+    threads = st.session_state.get("saved_threads", [])
+    if threads:
+        options = {
+            f"{t['vehicle_info']} | {t['dtc_code']} "
+            f"({'⏸️ Awaiting Approval' if t['is_paused'] else '✅ ' + t.get('hitl_status', 'Done')}) "
+            f"[{t['thread_id'][:8]}]": t["thread_id"]
+            for t in threads
+        }
+        selected_label = st.selectbox("Select saved session:", list(options.keys()))
+        if st.button("📂 Load Selected Session", use_container_width=True):
+            sel_tid = options[selected_label]
+            r = requests.get(f"{threads_url}/{sel_tid}", params={"deployment_mode": deployment_mode}, timeout=5)
+            if r.status_code == 200:
+                sdata = r.json()
+                st.session_state["last_telemetry"] = sdata.get("telemetry")
+                st.session_state["last_plan"] = sdata.get("diagnostic_plan", "No plan returned.")
+                st.session_state["thread_id"] = sdata.get("thread_id")
+                st.session_state["hitl_pending"] = sdata.get("hitl_pending")
+                st.session_state["order_confirmation"] = sdata.get("order_confirmation")
+                st.session_state["last_api_url"] = base_api_url
+                st.session_state["recalled_memories"] = sdata.get("recalled_memories", [])
+                st.rerun()
+    else:
+        st.caption("Click 'Refresh Sessions' to view paused or past diagnostic threads.")
 
     # Observability & Token Economics Panel
     st.divider()
@@ -89,6 +132,12 @@ with st.form("diagnostic_form"):
         dtc_code = st.text_input("DTC Code", value="P0300", placeholder="e.g. P0300")
     with col3:
         location = st.text_input("Shop City (Weather MCP)", value="Detroit", placeholder="e.g. Detroit")
+
+    col_t1, col_t2 = st.columns([1, 2])
+    with col_t1:
+        technician_id = st.text_input("Technician ID (Mem0)", value="tech_mike", placeholder="e.g. tech_mike")
+    with col_t2:
+        technician_note = st.text_input("Preference / Shop Note (Optional)", value="", placeholder="e.g. Always show metric Nm torque specs first")
     
     symptoms = st.text_area(
         "Symptoms & Customer Notes", 
@@ -109,6 +158,8 @@ if submit:
                     "dtc_code": dtc_code,
                     "symptoms": symptoms,
                     "location": location or "Detroit",
+                    "technician_id": technician_id or "tech_mike",
+                    "technician_note": technician_note or "",
                     "deployment_mode": deployment_mode,
                     "model_name": model_name
                 }
@@ -138,6 +189,7 @@ if submit:
                     st.session_state["hitl_pending"] = data.get("hitl_pending")
                     st.session_state["order_confirmation"] = data.get("order_confirmation")
                     st.session_state["last_api_url"] = api_url
+                    st.session_state["recalled_memories"] = data.get("recalled_memories", [])
                     st.rerun()
 
                 else:
@@ -173,6 +225,7 @@ if pending and st.session_state.get("thread_id"):
                 st.session_state["last_telemetry"] = rdata.get("telemetry")
                 st.session_state["order_confirmation"] = rdata.get("order_confirmation")
                 st.session_state["hitl_pending"] = None
+                st.session_state["recalled_memories"] = rdata.get("recalled_memories", [])
                 st.rerun()
             else:
                 st.error(f"Resume Error: {res.text}")
@@ -191,6 +244,7 @@ if pending and st.session_state.get("thread_id"):
                 st.session_state["last_telemetry"] = rdata.get("telemetry")
                 st.session_state["order_confirmation"] = rdata.get("order_confirmation")
                 st.session_state["hitl_pending"] = None
+                st.session_state["recalled_memories"] = rdata.get("recalled_memories", [])
                 st.rerun()
             else:
                 st.error(f"Resume Error: {res.text}")
@@ -203,6 +257,12 @@ if order and order.get("success"):
         f"{order.get('part_name')} (`{order.get('part_number')}`) — "
         f"`{order.get('status')}` (${order.get('total_cost_usd', 0):.2f})"
     )
+
+memories = st.session_state.get("recalled_memories") or []
+if memories:
+    with st.expander(f"🧠 Long-Term Shop Memories Recalled ({len(memories)})", expanded=True):
+        for m in memories:
+            st.markdown(f"- {m}")
 
 # Display Verified Plan and Telemetry Banner (persists across reruns)
 if st.session_state.get("last_plan"):

@@ -8,9 +8,9 @@ if PROJECT_ROOT not in sys.path:
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from langgraph.types import Command
-from graph.workflow import build_workflow
+from graph.workflow import build_workflow, list_saved_threads
 from infra.factory import factory
 
 app = FastAPI(
@@ -23,6 +23,8 @@ class DiagnosticRequest(BaseModel):
     dtc_code: str = Field(..., example="P0300")
     symptoms: str = Field(..., example="Engine misfire, rough idle, check engine light flashing.")
     location: Optional[str] = Field("Detroit", example="Detroit")
+    technician_id: Optional[str] = Field("tech_mike", example="tech_mike")
+    technician_note: Optional[str] = Field("", example="Prefer metric Nm torque specs")
     thread_id: Optional[str] = None
     deployment_mode: str = Field("CLOUD", example="CLOUD")
     model_name: Optional[str] = Field(None, example="gemini-2.5-pro")
@@ -53,9 +55,10 @@ class DiagnosticResponse(BaseModel):
     telemetry: TelemetrySchema
     hitl_pending: Optional[Dict[str, Any]] = None
     order_confirmation: Optional[Dict[str, Any]] = None
+    recalled_memories: List[str] = []
 
-def _build_response(final_state: Dict[str, Any], thread_id: str, deployment_mode: str, model_name: Optional[str]) -> DiagnosticResponse:
-    """Shared response formatter for both /diagnose and /diagnose/resume."""
+def _build_response(final_state: Dict[str, Any], thread_id: str, deployment_mode: str, model_name: Optional[str], override_interrupt: Any = None,) -> DiagnosticResponse:
+    """Shared response formatter for /diagnose, /diagnose/resume, and /threads/{thread_id}."""
     node_latencies = final_state.get("node_latencies") or {}
     total_latency_ms = final_state.get("total_latency_ms", 0.0)
     raw_token_usage = final_state.get("token_usage") or {
@@ -78,9 +81,13 @@ def _build_response(final_state: Dict[str, Any], thread_id: str, deployment_mode
         ),
     )
 
-    interrupts = final_state.get("__interrupt__") or []
-    if interrupts:
-        interrupt_payload = interrupts[0].value if hasattr(interrupts[0], "value") else interrupts[0]
+    interrupt_payload = override_interrupt
+    if interrupt_payload is None:
+        interrupts = final_state.get("__interrupt__") or []
+        if interrupts:
+            interrupt_payload = interrupts[0].value if hasattr(interrupts[0], "value") else interrupts[0]
+
+    if interrupt_payload is not None:
         return DiagnosticResponse(
             status="awaiting_approval",
             thread_id=thread_id,
@@ -89,6 +96,7 @@ def _build_response(final_state: Dict[str, Any], thread_id: str, deployment_mode
             telemetry=telemetry,
             hitl_pending=interrupt_payload,
             order_confirmation=None,
+            recalled_memories=final_state.get("long_term_memories") or [],
         )
 
     return DiagnosticResponse(
@@ -99,6 +107,7 @@ def _build_response(final_state: Dict[str, Any], thread_id: str, deployment_mode
         telemetry=telemetry,
         hitl_pending=None,
         order_confirmation=final_state.get("order_confirmation"),
+        recalled_memories=final_state.get("long_term_memories") or [],
     )
 
 # ==========================================
@@ -123,6 +132,8 @@ def diagnose(req: DiagnosticRequest):
             "dtc_code": req.dtc_code,
             "symptoms": req.symptoms,
             "location": req.location or "Detroit",
+            "technician_id": req.technician_id or "tech_mike",
+            "technician_note": req.technician_note or "",
         }
         config = {"recursion_limit": 40, "configurable": {"thread_id": thread_id}}
 
@@ -155,4 +166,42 @@ def resume_diagnosis(req: ResumeRequest):
         import traceback
         error_details = traceback.format_exc()
         raise HTTPException(status_code=500, detail=f"{str(e)} || Traceback: {error_details}")
+
+@app.get("/threads")
+def get_saved_threads():
+    """Returns all saved diagnostic session threads stored in SQLite."""
+    try:
+        return {"threads": list_saved_threads()}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/threads/{thread_id}", response_model=DiagnosticResponse)
+def get_thread_state(thread_id: str, deployment_mode: str = "OFFLINE"):
+    """Reloads a saved diagnostic checkpoint (including any pending HITL approval)."""
+    try:
+        wf = build_workflow()
+        snap = wf.get_state({"configurable": {"thread_id": thread_id}})
+        if not snap or not snap.values:
+            raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found.")
+
+        interrupt_payload = None
+        if snap.next and snap.tasks:
+            for task in snap.tasks:
+                if getattr(task, "interrupts", None):
+                    intr = task.interrupts[0]
+                    interrupt_payload = intr.value if hasattr(intr, "value") else intr
+                    break
+
+        return _build_response(
+            dict(snap.values),
+            thread_id=thread_id,
+            deployment_mode=deployment_mode,
+            model_name=None,
+            override_interrupt=interrupt_payload,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 

@@ -7,7 +7,9 @@ import os
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from langgraph.graph import StateGraph, END
-from langgraph.checkpoint.memory import MemorySaver
+# from langgraph.checkpoint.memory import MemorySaver
+import sqlite3
+from langgraph.checkpoint.sqlite import SqliteSaver
 from graph.state import DiagnosticState
 from agents.retrievers import query_vector_agent, query_graph_agent
 from agents.planner import diagnostic_planner_agent, critique_agent
@@ -19,10 +21,19 @@ from agents.reranker import cross_encoder_rerank_agent
 from agents.specialists import electrical_specialist_agent,mechanical_specialist_agent
 from agents.supervisor import supervisor_agent,master_synthesizer_agent
 from agents.mcp_tools import mcp_tool_agent, hitl_authorization_node
+from agents.memory import memory_recall_agent, memory_store_agent
 import time
 
 # Singleton checkpointer shared across /diagnose and /diagnose/resume requests
-CHECKPOINTER = MemorySaver()
+# CHECKPOINTER = MemorySaver()
+
+# Persistent disk-backed checkpointer (survives server restarts & multi-day HITL pauses)
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+CHECKPOINT_DB_PATH = os.path.join(PROJECT_ROOT, "data", "processed", "langgraph_checkpoints.db")
+os.makedirs(os.path.dirname(CHECKPOINT_DB_PATH), exist_ok=True)
+_sqlite_conn = sqlite3.connect(CHECKPOINT_DB_PATH, check_same_thread=False)
+CHECKPOINTER = SqliteSaver(_sqlite_conn)
+CHECKPOINTER.setup()
 
 def timed_node(node_name: str, node_func):
     """
@@ -77,6 +88,10 @@ def build_workflow():
     # Phase 4 MCP Tool Node
     workflow.add_node("mcp_tools", timed_node("mcp_tools", mcp_tool_agent))
     workflow.add_node("hitl_gate", timed_node("hitl_gate", hitl_authorization_node))
+
+    # Phase 5 Semantic Memory Nodes
+    workflow.add_node("memory_recall", timed_node("memory_recall", memory_recall_agent))
+    workflow.add_node("memory_store", timed_node("memory_store", memory_store_agent))
     
     # Phase 3 Multi-Agent Nodes
     workflow.add_node("supervisor", timed_node("supervisor", supervisor_agent))
@@ -127,7 +142,8 @@ def build_workflow():
     workflow.add_edge("hyde_expansion", "vector_retriever")
     workflow.add_edge("vector_retriever", "reranker")
     workflow.add_edge("reranker", "mcp_tools")
-    workflow.add_edge("mcp_tools", "supervisor")
+    workflow.add_edge("mcp_tools", "memory_recall")
+    workflow.add_edge("memory_recall", "supervisor")
 
     # 6. Supervisor Specialist Dispatch Routing
     def supervisor_dispatch_router(state: DiagnosticState):
@@ -196,8 +212,40 @@ def build_workflow():
         }
     )
     
-    workflow.add_edge("hitl_gate", END)
+    workflow.add_edge("hitl_gate", "memory_store")
+    workflow.add_edge("memory_store", END)
 
     # Compile the graph into a runnable application
     app = workflow.compile(checkpointer=CHECKPOINTER)
     return app
+
+def list_saved_threads(limit: int = 20):
+    """
+    Lists recent diagnostic sessions persisted in SqliteSaver so technicians
+    can resume paused HITL approvals or review completed plans across restarts.
+    """
+    rows = _sqlite_conn.execute(
+        "SELECT DISTINCT thread_id FROM checkpoints"
+    ).fetchall()
+
+    wf = build_workflow()
+    sessions = []
+    for (tid,) in rows:
+        snap = wf.get_state({"configurable": {"thread_id": tid}})
+        if not snap or not snap.values:
+            continue
+        vals = snap.values
+        pending = vals.get("pending_part_order") or {}
+        sessions.append({
+            "thread_id": tid,
+            "vehicle_info": vals.get("vehicle_info") or "Unknown Vehicle",
+            "dtc_code": vals.get("dtc_code") or "N/A",
+            "created_at": getattr(snap, "created_at", "") or "",
+            "is_paused": bool(snap.next),
+            "hitl_status": vals.get("hitl_status", "NOT_REQUIRED"),
+            "pending_part": pending.get("part_number"),
+        })
+
+    # Sort newest sessions first
+    sessions.sort(key=lambda x: x["created_at"], reverse=True)
+    return sessions[:limit]
