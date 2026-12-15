@@ -25,8 +25,8 @@ def semantic_router_agent(state: dict) -> dict:
     prompt = ChatPromptTemplate.from_messages([
             ("system", """You are an intent classification router for an automotive diagnostic system.
             Analyze the user's input and classify it into EXACTLY one category:
-            - 'SIMPLE': The user is asking a basic informational, conceptual, or definition question (e.g., 'What does OBD stand for?', 'What is a MAF sensor?', 'Where is the OBD port?'). There is no vehicle troubleshooting or fault diagnosis required.
-            - 'COMPLEX': The user has provided a Diagnostic Trouble Code (DTC), fault symptoms, vehicle issues, or is requesting repair/diagnostic procedures (e.g., 'Engine misfire P0300', 'Brakes squeaking', 'Car won't start').
+            - 'SIMPLE': The user is asking a general informational, comparison, or definition question (e.g., 'What does OBD stand for?', 'What is a MAF sensor?', 'What is the difference between P0300 and P0301?'). Even if a DTC code is mentioned, no vehicle troubleshooting or repair plan is requested.
+            - 'COMPLEX': The user is reporting active vehicle symptoms, a fault occurrence, or requesting step-by-step troubleshooting/repair procedures (e.g., 'Engine misfire P0300', 'Brakes squeaking', 'Car won't start').
             Respond with ONLY the single word: SIMPLE or COMPLEX."""),
                     ("human", "Vehicle: {vehicle}\nDTC Code: {dtc}\nSymptoms: {symptoms}\n\nClassification:")
                 ])

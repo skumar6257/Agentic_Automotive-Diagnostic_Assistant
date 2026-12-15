@@ -24,3 +24,4 @@ ddgs>=9.16.0
 mcp>=2.0.0
 langgraph-checkpoint-sqlite>=3.0.0
 mem0ai[nlp]>=2.0.0
+pytest>=8.0.0

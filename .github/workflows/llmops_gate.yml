@@ -1,0 +1,40 @@
+name: LLMOps Quality Gate
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  regression-and-dataset-gate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Core Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest fastapi httpx pydantic python-dotenv requests \
+            langchain langchain-core langchain-openai langchain-community langchain-google-vertexai \
+            langchain-qdrant langchain-huggingface langgraph langgraph-checkpoint-sqlite \
+            llama-index-core llama-index-graph-stores-neo4j \
+            mcp ddgs nemoguardrails mem0ai ragas datasets sentence-transformers
+
+      - name: Validate Golden Evaluation Dataset
+        run: python -m eval.dataset_loader
+
+      - name: Run Automated Pipeline Regression Suite
+        env:
+          DEPLOYMENT_MODE: OFFLINE
+          LANGCHAIN_TRACING_V2: "false"
+        run: pytest tests/ -v
+
+      

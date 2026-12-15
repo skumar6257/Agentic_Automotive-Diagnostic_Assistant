@@ -20,6 +20,9 @@ __pycache__/
 
 # --- Custom Ignored Directories ---
 
+# Ignore generated evaluation CSV outputs
+eval/*.csv
+
 # Ignore downloaded HuggingFace models, but keep the placeholder README
 models/*
 !models/README.md
