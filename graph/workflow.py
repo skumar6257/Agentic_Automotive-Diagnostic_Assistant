@@ -23,6 +23,7 @@ from agents.supervisor import supervisor_agent,master_synthesizer_agent
 from agents.mcp_tools import mcp_tool_agent, hitl_authorization_node
 from agents.memory import memory_recall_agent, memory_store_agent
 import time
+from datetime import datetime, timezone
 
 # Singleton checkpointer shared across /diagnose and /diagnose/resume requests
 # CHECKPOINTER = MemorySaver()
@@ -35,24 +36,78 @@ _sqlite_conn = sqlite3.connect(CHECKPOINT_DB_PATH, check_same_thread=False)
 CHECKPOINTER = SqliteSaver(_sqlite_conn)
 CHECKPOINTER.setup()
 
+_SKIP_TRACE_KEYS = {
+    "node_latencies",
+    "total_latency_ms",
+    "node_audit_trace",
+    "raw_manual_candidates",
+    "token_usage",
+}
+
+_NODE_INPUT_KEYS = {
+    "safety_guardrail": ("vehicle_info", "symptoms", "technician_note"),
+    "semantic_router": ("vehicle_info", "dtc_code", "symptoms"),
+    "fast_informational": ("vehicle_info", "dtc_code", "symptoms"),
+    "graph_retriever": ("dtc_code",),
+    "hyde_expansion": ("vehicle_info", "dtc_code", "symptoms", "topology_nodes"),
+    "vector_retriever": ("hyde_doc", "symptoms", "topology_nodes"),
+    "reranker": ("hyde_doc", "raw_manual_candidates"),
+    "mcp_tools": ("dtc_code", "location"),
+    "memory_recall": ("technician_id", "vehicle_info", "dtc_code", "symptoms"),
+    "supervisor": ("vehicle_info", "dtc_code", "symptoms", "topology_nodes", "long_term_memories"),
+    "electrical_specialist": ("vehicle_info", "dtc_code", "symptoms", "topology_nodes", "retrieved_manuals", "critique_feedback"),
+    "mechanical_specialist": ("vehicle_info", "dtc_code", "symptoms", "topology_nodes", "retrieved_manuals", "critique_feedback"),
+    "master_synthesizer": ("vehicle_info", "dtc_code", "electrical_report", "mechanical_report", "parts_inventory", "ambient_weather", "web_search_results", "long_term_memories", "critique_feedback"),
+    "critique": ("retrieved_manuals", "web_search_results", "parts_inventory", "preliminary_plan"),
+    "web_search": ("vehicle_info", "dtc_code"),
+    "hitl_gate": ("hitl_status", "pending_part_order"),
+    "memory_store": ("technician_id", "vehicle_info", "dtc_code", "supervisor_decision", "critic_score", "hitl_status", "order_confirmation"),
+}
+
+
+def _compact_preview(val, max_len: int = 400):
+    """Formats state values concisely for immutable audit storage without bloating SQLite."""
+    if val is None or isinstance(val, (bool, int, float)):
+        return val
+    if isinstance(val, str):
+        return val if len(val) <= max_len else val[:max_len] + "... [truncated]"
+    if isinstance(val, list):
+        return f"[{len(val)} items] " + _compact_preview(", ".join(str(x) for x in val[:3]), max_len)
+    if isinstance(val, dict):
+        return {k: _compact_preview(v, 180) for k, v in list(val.items())[:8]}
+    return str(val)[:max_len]
+
+
 def timed_node(node_name: str, node_func):
     """
-    Decorator/Wrapper to measure exact millisecond execution time of any node.
-    Updates state['node_latencies'] and state['total_latency_ms'] automatically.
+    Decorator/Wrapper measuring per-node execution time and capturing
+    forensic Input/Output snapshots for Phase 7 governance auditing.
     """
     def wrapper(state: DiagnosticState) -> DiagnosticState:
-        # Initialize telemetry dicts if first node
         if "node_latencies" not in state or state["node_latencies"] is None:
             state["node_latencies"] = {}
         if "total_latency_ms" not in state or state["total_latency_ms"] is None:
             state["total_latency_ms"] = 0.0
+        if "node_audit_trace" not in state or state["node_audit_trace"] is None:
+            state["node_audit_trace"] = []
+
+        # Snapshot inputs & pre-execution previews (before node mutates state)
+        before_previews = {
+            k: _compact_preview(state.get(k))
+            for k in state
+            if k not in _SKIP_TRACE_KEYS
+        }
+        input_keys = _NODE_INPUT_KEYS.get(node_name, ("vehicle_info", "dtc_code", "symptoms"))
+        node_inputs = {
+            k: _compact_preview(state.get(k))
+            for k in input_keys
+            if state.get(k) not in (None, "", [], {})
+        }
+
         start_time = time.perf_counter()
-        
-        # Execute the actual agent node logic
         updated_state = node_func(state)
-        
         elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
-        
+
         # Record latency (preserve multiple iterations in reflection loops)
         key_name = node_name
         loop_idx = 2
@@ -64,7 +119,24 @@ def timed_node(node_name: str, node_func):
         updated_state["total_latency_ms"] = round(
             sum(updated_state["node_latencies"].values()), 2
         )
-        
+
+        # Capture exact fields added or modified by this node
+        node_outputs = {
+            k: _compact_preview(v)
+            for k, v in updated_state.items()
+            if k not in _SKIP_TRACE_KEYS and _compact_preview(v) != before_previews.get(k)
+        }
+        trace_list = list(updated_state.get("node_audit_trace") or [])
+        trace_list.append({
+            "step": len(trace_list) + 1,
+            "node": key_name,
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "latency_ms": elapsed_ms,
+            "inputs": node_inputs,
+            "outputs": node_outputs,
+        })
+        updated_state["node_audit_trace"] = trace_list
+
         print(f"⏱️ [{node_name}] Execution time: {elapsed_ms} ms")
         return updated_state
     return wrapper

@@ -153,3 +153,48 @@ def test_fastapi_diagnose_and_resume_contract():
         d2 = r2.json()
         assert d2["status"] == "success"
         assert d2["order_confirmation"]["status"] == "DECLINED_BY_TECHNICIAN"
+
+def test_privacy_shield_pii_and_vin_redaction():
+    """Phase 7: VINs, emails, phones, and SSNs are masked without false-positive English words."""
+    from infra.privacy import redact_pii
+
+    sample = "Camry VIN 4T1B11HK5JU123456 email a@b.com phone 313-555-0199 telecommunication"
+    clean, detected = redact_pii(sample)
+    assert "[REDACTED_VIN]" in clean
+    assert "[REDACTED_EMAIL]" in clean
+    assert "[REDACTED_PHONE]" in clean
+    assert "telecommunication" in clean
+    assert {"VIN", "EMAIL", "PHONE"}.issubset(set(detected))
+
+
+def test_audit_ledger_hash_chain_and_feedback(tmp_path):
+    """Phase 7: SHA-256 audit chain preserves integrity across feedback updates and detects tampering."""
+    from infra.audit import record_audit_entry, record_feedback, verify_audit_chain
+
+    db_file = str(tmp_path / "test_audit.db")
+    record_audit_entry(
+        {"vehicle_info": "2018 Toyota Camry", "dtc_code": "P0300", "critic_score": 9, "hitl_status": "APPROVED", "verified_plan": "Plan A"},
+        thread_id="audit-t1",
+        deployment_mode="OFFLINE",
+        db_path=db_file,
+    )
+    record_audit_entry(
+        {"vehicle_info": "2012 Ford Focus", "dtc_code": "P0455", "critic_score": 8, "hitl_status": "NOT_REQUIRED", "verified_plan": "Plan B"},
+        thread_id="audit-t2",
+        deployment_mode="OFFLINE",
+        db_path=db_file,
+    )
+
+    # Adding feedback must NOT invalidate the immutable diagnostic hash chain
+    fb = record_feedback("audit-t1", rating=1, comment="Spot-on pinout!", db_path=db_file)
+    assert fb["success"] is True
+    assert verify_audit_chain(db_file)["chain_valid"] is True
+
+    # Tampering with an immutable field MUST break verification
+    conn = sqlite3.connect(db_file)
+    conn.execute("UPDATE audit_records SET critic_score = 10 WHERE thread_id = 'audit-t1'")
+    conn.commit()
+    conn.close()
+    res = verify_audit_chain(db_file)
+    assert res["chain_valid"] is False
+    assert 1 in res["tampered_ids"]

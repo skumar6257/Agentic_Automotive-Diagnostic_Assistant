@@ -1,28 +1,140 @@
 # 🚗 Agentic Automotive Diagnostic Assistant
 
-An enterprise-grade, dual-mode (Cloud & Offline) AI Assistant for automotive diagnostics. This system utilizes a multi-agent orchestrated workflow, integrating GraphRAG (Neo4j) and Vector Search (Qdrant) to intelligently retrieve and analyze automotive repair manuals and DTC (Diagnostic Trouble Code) context.
+An enterprise-grade, dual-mode (**Cloud & 100% Offline Edge**) multi-agent AI platform for automotive diagnostics. Built with **LangGraph**, **LlamaIndex**, **Model Context Protocol (MCP)**, **Mem0**, **Ragas**, and **SHA-256 Tamper-Evident Governance**.
+
+---
 
 ## ✨ Key Features
 
 *   **Dual-Mode Architecture**: Run completely offline on local CPU/GPUs (using vLLM/Ollama), or seamlessly switch to Google Cloud Serverless (Vertex AI / Gemini).
 *   **Agentic Workflow**: Powered by LangGraph to orchestrate Planning, Retrieval, and Diagnostic Formulation agents.
-*   **Hybrid RAG (Graph + Vector):** Combines LlamaIndex `PropertyGraphIndex` (Neo4j) for traversing multi-hop part relationships with Vertex AI Vector Search for retrieving dense unstructured manual steps.
+* **🔍 Advanced Hybrid RAG:**
+  * **Semantic Complexity Router:** Dynamically routes conceptual queries (`SIMPLE`) to a fast-tier model (`Gemini 1.5 Flash` / `Llama 3.2`) and active faults (`COMPLEX`) to full Graph + Vector RAG.
+  * **HyDE Query Expansion:** Synthesizes hypothetical OEM workshop excerpts before dense vector search.
+  * **Two-Stage Retrieval & Re-Ranking:** Recalls Top 50 Qdrant chunks and re-ranks with Cross-Encoder (`ms-marco-MiniLM-L-6-v2`) to Top 3.
+  * **Graph Topology (LlamaIndex):** Uses `Neo4jPropertyGraphStore` to traverse `DTC -> Part -> Subsystem` relationships.
+* **🤝 Multi-Agent Supervisor Collaboration :** Shop Foreman `Supervisor` triages faults (`ELECTRICAL`, `MECHANICAL`, or `BOTH`) to specialized sub-agents, merged by a `Master Synthesizer`, graded on a 1–10 rubric by the `Critique Inspector` ($\ge 8$ to pass, with DuckDuckGo `ddgs` web search fallback), and audited via isolated `<thought>` ReAct blocks.
 *   **Cost-Optimized Context**: Utilizes Google Vertex AI (Gemini 2.5 Pro) with Vertex AI Context (KV) Caching to load massive OEM workshop manuals into memory once, drastically reducing per-query token costs and latency.
 *   **Dynamic LLM Selection**: Switch instantly between Vertex AI models (e.g. Gemini 2.5 Pro, Gemini 1.5 Flash) directly from the Streamlit UI with zero infrastructure redeployment.
 *   **Enterprise Safety Guardrails**: Integrated NeMo Guardrails intercept and block unsafe DIY advice (e.g., high-voltage EV battery handling without proper PPE).
 *   **Microservices & Managed Cloud**: A decoupled FastAPI backend, Streamlit frontend, and fully managed cloud databases (Neo4j AuraDB & Qdrant Cloud).
-*   **LLM Observability**: End-to-end tracing via LangSmith for both Cloud (Vertex AI) and Offline (Ollama/vLLM) modes.
+* **📊 Observability & Token Economics (Phase 1):** End-to-end LangSmith tracing, per-node millisecond latency profiling (`timed_node`), real-time token interception (`usage_metadata`), and dynamic USD/local cost calculation in FastAPI & Streamlit.
+* **🔌 MCP Tool Calling & HITL Authorization:** Standardized `stdio` JSON-RPC MCP servers for **SQLite Parts Inventory** (`parts_inventory_server.py`) and **Live Ambient Weather** (`weather_server.py`). High-value (`>= $100`) or out-of-stock part orders trigger a **LangGraph `interrupt()`** pause for technician Approve/Reject authorization in Streamlit.
+* **🧠 Persistent Agentic Memory:** Disk-backed `SqliteSaver` checkpointer (`/threads` multi-day session resume surviving server restarts) paired with **Mem0** long-term semantic memory (`memory_recall` & `memory_store`) for technician preferences and vehicle repair history.
+* **🧪 Automated LLMOps Harness:** 12-case `.jsonl` Golden Dataset (`COMPLEX`, `SIMPLE`, `UNSAFE`), Ragas + behavioral evaluator (`eval/evaluate.py`), deterministic `pytest` regression suite (`tests/`), and GitHub Actions CI/CD quality gate (`.github/workflows/llmops_gate.yml`).
+* **🛡️ Enterprise AI Governance & Audit Trails:** Perimeter PII & ISO-3779 VIN Privacy Shield (`infra/privacy.py`), tamper-evident **SHA-256 hash-chained SQLite Audit Ledger** capturing per-node Inputs/Outputs (`infra/audit.py`), and technician 👍/👎 feedback loop.
 
-## 🖥️ UI Showcase
-The frontend is built using Streamlit, providing an interactive interface for technicians to input DTC codes and symptoms, while seamlessly toggling between Cloud and Local Edge computing modes.
-![Technician Input](assets/New_UI_Page1.png)
-![Diagnostic Reasoning](assets/New_UI_Page2.png)
-![Retrieved Context](assets/New_UI_Page3.png)
-![LLM Observability](assets/New_UI_Page4.png)
+---
+
+## 🖥️ UI Showcase (Switchable Side-by-Side Galleries)
+
+Expand either section below to switch between the **Latest Enterprise UI (Phases 1–7)** and the **Earlier UI**:
+
+<details open>
+<summary><strong>✨ Latest Enterprise UI — Phases 1–7 (Click to Collapse / Switch)</strong></summary>
+
+<br/>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/Newer_UI_Page1.png" alt="Technician Input & Mem0 Profile"/><br/>
+      <sub><b>1. Diagnostic Input Form & Mem0 Profile</b> — Vehicle, DTC, Shop City (Weather MCP), Technician ID & Preferences.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/Newer_UI_Page2.png" alt="HITL Authorization & Privacy Shield"/><br/>
+      <sub><b>2. HITL Gate & Privacy Shield</b> — Workflow pauses for technician sign-off on high-value parts (<code>FUEL-INJ-23250</code>) while masking PII.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/Newer_UI_Page3.png" alt="Privacy Banner & Mem0 Memory Recall"/><br/>
+      <sub><b>3. Privacy Banner & Mem0 Semantic Recall</b> — Displays masked PII types, recalled cross-visit memories, and Critique quality score (8/10).</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/Newer_UI_Page4.png" alt="Verified 3-Phase Diagnostic Plan"/><br/>
+      <sub><b>4. Phase 1 Rapid Checks</b> — Synthesized Electrical + Mechanical steps grounded in OEM manuals and Neo4j topology.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/Newer_UI_Page5.png" alt="Phase 2 Teardown & Torque Preference"/><br/>
+      <sub><b>5. Phase 2 Teardown & Torque Specs</b> — Applies recalled technician metric preference (<code>24 Nm</code>) alongside OEM procedures.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/Newer_UI_Page6.png" alt="Phase 3 Verification & HITL Receipt"/><br/>
+      <sub><b>6. Phase 3 Verification & HITL Status</b> — Final drive-cycle validation and clean handling of declined part reservations.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/Newer_UI_Page7.png" alt="Telemetry Summary & Rating Controls"/><br/>
+      <sub><b>7. Telemetry Summary & Rating Bar</b> — Real-time token count, cost ($0.0000 offline), total latency, and 👍/👎 feedback controls.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/Newer_UI_Page8.png" alt="Feedback Saved to Audit Ledger"/><br/>
+      <sub><b>8. Technician Feedback Saved</b> — Logs technician comments and 👍/👎 ratings without breaking the SHA-256 chain.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/Newer_UI_Page9.png" alt="SHA-256 Immutable Audit Ledger"/><br/>
+      <sub><b>9. Immutable SHA-256 Audit Ledger</b> — Verifies hash-chain integrity (0 tampered) across HITL pauses, PII redactions, and ratings.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/Newer_UI_Page10.png" alt="Node-by-Node Trace Overview"/><br/>
+      <sub><b>10. Node-by-Node Trace Selector</b> — Step-by-step execution timeline with exact millisecond latency per agent.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/Newer_UI_Page11.png" alt="Forensic Node Inputs and Outputs"/><br/>
+      <sub><b>11. Forensic Node Inputs & Outputs</b> — Inspect masked inputs (<code>[REDACTED_EMAIL]</code>) and exact outputs for every node.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/Newer_UI_Page12.png" alt="Sidebar Telemetry & Latency Breakdown"/><br/>
+      <sub><b>12. Sidebar Token Economics & Latency Breakdown</b> — Prompt vs output token split, cost, and expandable node timings.</sub>
+    </td>
+  </tr>
+</table>
+
+</details>
+
+<details>
+<summary><strong>🕰️ Earlier UI — Phases 1–2 Baseline (Click to Expand / Switch)</strong></summary>
+
+<br/>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/New_UI_Page1.png" alt="Earlier Technician Input"/><br/>
+      <sub><b>1. Earlier Technician Input</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/New_UI_Page2.png" alt="Earlier Diagnostic Reasoning"/><br/>
+      <sub><b>2. Earlier Diagnostic Reasoning</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/New_UI_Page3.png" alt="Earlier Retrieved Context"/><br/>
+      <sub><b>3. Earlier Retrieved Context</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/New_UI_Page4.png" alt="Earlier LLM Observability"/><br/>
+      <sub><b>4. Earlier LLM Observability</b></sub>
+    </td>
+  </tr>
+</table>
+
+</details>
+
+---
 
 ## 🏗 Architecture (Dual-Mode)
 
-This application is designed with an `InfraFactory` that allows zero-downtime switching between two deployment modes via a single environment variable (`DEPLOYMENT_MODE`):
+This application uses `InfraFactory` (`infra/factory.py`) and dual-tier routing (`tier="reasoning"` vs `tier="fast"`) to switch cleanly between two deployment modes via a single environment variable (`DEPLOYMENT_MODE`):
 
 1. **CLOUD Mode (Managed):** Uses Google Vertex AI (Gemini 2.5 Pro, 1.5 Flash), Neo4j AuraDB, and Qdrant Cloud. Designed for high scalability, speed, and serverless enterprise deployments.
 
@@ -58,7 +170,7 @@ Copy the environment template and configure your deployment mode:
 ```bash
 cp .env.example .env
 ```
-*Open `.env` and fill in your API keys, local URLs, and Cloud Endpoints. Make sure `DEPLOYMENT_MODE=OFFLINE` is set in `.env` if you are testing locally.*
+*Open `.env` and fill in your API keys, local URLs, and Cloud Endpoints. Set `DEPLOYMENT_MODE=OFFLINE` for local runs, and `LANGCHAIN_TRACING_V2=false` if running completely offline without a LangSmith key.*
 
 ### 3. Start Local Databases (Offline Mode)
 Spin up the local Neo4j graph database using Docker Compose:
@@ -120,12 +232,12 @@ The application supports end-to-end tracing via **LangSmith** for both Cloud (Ve
 ### 6. Running the Application (FastAPI & Streamlit UI)
 If you are running in OFFLINE mode on a CPU, you must start your local LLM engine first:
 1. Install [Ollama](https://ollama.com/) (If not available)
-2. Open a terminal and run: `ollama run llama3.1`
+2. Open a terminal and run: `ollama run llama3.1` `ollama run llama3.2`
 
 This application features a full microservices architecture (FastAPI backend + Streamlit frontend).
 **Terminal 1 (Backend API):**
 ```bash
-uvicorn backend.api.main:app --host 0.0.0.0 --port 8000
+uvicorn backend.api.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 **Terminal 2 (Frontend UI):**
@@ -145,64 +257,64 @@ streamlit run frontend/app.py
 
 *Go to the UI and ensure the toggle is set to CLOUD. The frontend will automatically route requests to your live Serverless endpoint!*
 
-### 8. LLMOps & Automated Evaluation (Ragas)
+### 8. LLMOps Evaluation & Regression Tests
 To mathematically evaluate the quality of the LLM responses (Faithfulness, Context Precision, Answer Relevancy), we utilize the **Ragas** framework. 
-Run the offline CPU evaluation script:
+Run the evaluation script:
 ```bash
-python eval/evaluate.py
+# Validate 12-case Golden Dataset (.jsonl)
+python -m eval.dataset_loader
+
+# Run fast behavioral evaluation (Simple fast-path cases)
+python -m eval.evaluate --category SIMPLE --limit 2 --skip-ragas
+
+# Run full Ragas + Behavioral evaluation on Complex RAG cases
+python -m eval.evaluate --category COMPLEX --limit 2
+
+# Run fast deterministic CI/CD regression suite (9 tests across Phases 1-7)
+pytest tests/ -v
 ```
+
 ---
 
 ## 📂 Project Structure
 
-- `agents/` - LangChain agent definitions (Planner, Retriever, Formulator).
-- `backend/` - FastAPI gateway endpoints.
-- `frontend/` - Streamlit User Interface.
-- `infra/` - InfraFactory logic for dynamic Cloud/Offline routing.
-- `terraform/` - IaC for GCP Cloud Run deployment.
+- `agents/` — LangGraph agent nodes (`guardrail.py`, `router.py`, `retrievers.py`, `hyde.py`, `reranker.py`, `mcp_tools.py`, `memory.py`, `supervisor.py`, `specialists.py`, `planner.py`, `search.py`, `thought_parser.py`).
+- `mcp_servers/` — Standardized MCP `stdio` JSON-RPC bridge (`client.py`), SQLite Parts Inventory server (`parts_inventory_server.py`), and Ambient Weather server (`weather_server.py`).
+- `graph/` — `DiagnosticState` schema (`state.py`) and LangGraph state machine + `SqliteSaver` checkpointer + per-node trace profiler (`workflow.py`).
+- `backend/` — FastAPI gateway (`/diagnose`, `/diagnose/resume`, `/threads`, `/threads/{thread_id}`, `/feedback`, `/audit`).
+- `frontend/` — Streamlit UI with Telemetry sidebar, Saved Session Loader, HITL Approve/Reject controls, Mem0 memory view, and SHA-256 Audit Ledger inspector.
+- `infra/` — `InfraFactory`, KV Cache manager, Token Cost calculator, PII/VIN Privacy Shield (`privacy.py`), and SHA-256 Audit Ledger (`audit.py`).
+- `eval/` — 12-case Golden Dataset (`golden_dataset.jsonl`), validator (`dataset_loader.py`), and Ragas evaluation harness (`evaluate.py`).
+- `tests/` — Automated `pytest` regression suite (`test_pipeline_regression.py`).
+- `.github/workflows/` — GitHub Actions CI/CD LLMOps Quality Gate (`llmops_gate.yml`).
+- `terraform/` — IaC for GCP Cloud Run deployment.
+
+---
 
 ## 🔄 Workflow Architecture
 ```mermaid
-graph TD
-    %% User Interaction
-    Client[Client App / Technician] --> |VIN & OBD-II Code| API[Cloud Run API Gateway]
+flowchart TD
+    Client["Technician / Streamlit UI"] --> Privacy["7.1 PII & VIN Privacy Shield (infra/privacy.py)"]
+    Privacy --> API["FastAPI Gateway (/diagnose, /diagnose/resume, /threads, /feedback, /audit)"]
+    API --> Guard["NeMo Safety Guardrail"]
+    Guard -->|Unsafe| Blocked["Safe Refusal Response"]
+    Guard -->|Safe| Router{"Semantic Complexity Router"}
     
-    %% Orchestration & Agentic Flow (LangGraph)
-    subgraph Agentic Orchestration [LangGraph State Machine]
-        API --> RouterNode{Query Router Agent}
-        RouterNode --> |Requires Part Relations| GraphRAG[Knowledge Graph Agent]
-        RouterNode --> |Requires Manuals/TSBs| VectorRAG[Document Retrieval Agent]
-        RouterNode --> |Diagnostic Reasoning| Reasoning[Diagnostic Planner Agent]
-        
-        GraphRAG --> Reasoning
-        VectorRAG --> Reasoning
-        
-        Reasoning --> Critique[Critique & Reflection Node]
-        Critique --> |Refine| VectorRAG
-        Critique --> |Requires Web Info| WebSearch[Web Search Agent]
-        WebSearch --> Reasoning
-        
-        Critique --> |Pass| Guardrails[NeMo Guardrails / Safety Node]
-    end
+    Router -->|SIMPLE| Fast["Fast-Path LLM (Flash / Llama 3.2)"] --> Audit
+    Router -->|COMPLEX| Graph["LlamaIndex Neo4j PropertyGraph"] --> HyDE["HyDE Expansion"]
+    HyDE --> Vector["Qdrant Top-50 Recall"] --> Rerank["Cross-Encoder Top-3 Re-Ranker"]
+    Rerank --> MCP["MCP Tool Bridge (Parts SQLite & Weather)"]
+    MCP --> Recall["Mem0 Semantic Memory Recall"] --> Sup{"Shop Foreman Supervisor"}
     
-    %% Retrieval Engine (LlamaIndex)
-    subgraph LlamaIndex RAG Engine
-        VectorRAG --> VectorStore[(Qdrant / Vertex Search)]
-        GraphRAG --> GraphStore[(Neo4j)]
-    end
+    Sup -->|ELECTRICAL / BOTH| Elec["Electrical Specialist"]
+    Sup -->|MECHANICAL| Mech["Mechanical Specialist"]
+    Elec -->|BOTH| Mech
+    Elec -->|ELECTRICAL only| Synth["Master Synthesizer"]
+    Mech --> Synth
     
-    %% LLM & Memory
-    subgraph Google Cloud & LLM
-        Reasoning --> Gemini[Vertex AI / Local Ollama]
-    end
+    Synth --> Critic{"Quality Critic (1-10 Scale)"}
+    Critic -->|Score < 8 & No Web| Web["Web Search Fallback (ddgs)"] --> Synth
+    Critic -->|Score >= 8 or Pass 2/2| HITL{"HITL Authorization Gate<br/>(interrupt + SqliteSaver)"}
     
-    %% Safety & Evals
-    Guardrails --> |Approved Output| API
-    Guardrails --> |Rejected/Unsafe| Fallback[Safe Fallback Response]
-    
-    %% Offline CI/CD
-    subgraph CI/CD & LLMOps
-        Telemetry[Traces & Logs] --> LangSmith[LangSmith / Vertex ML Metadata]
-        EvalPipeline[Ragas Evaluation Pipeline] -.-> |Evaluates| Telemetry
-    end
+    HITL -->|Approve / Reject| MemStore["Mem0 Semantic Memory Store"] --> Audit["7.2-7.3 SHA-256 Audit Ledger + 👍/👎 Feedback"]
 ```

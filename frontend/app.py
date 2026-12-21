@@ -25,6 +25,12 @@ if "saved_threads" not in st.session_state:
     st.session_state["saved_threads"] = []
 if "recalled_memories" not in st.session_state:
     st.session_state["recalled_memories"] = []
+if "pii_redacted_types" not in st.session_state:
+    st.session_state["pii_redacted_types"] = []
+if "feedback_submitted" not in st.session_state:
+    st.session_state["feedback_submitted"] = None
+if "audit_payload" not in st.session_state: 
+    st.session_state["audit_payload"] = None
 
 
 # ==========================================
@@ -87,6 +93,7 @@ with st.sidebar:
                 st.session_state["order_confirmation"] = sdata.get("order_confirmation")
                 st.session_state["last_api_url"] = base_api_url
                 st.session_state["recalled_memories"] = sdata.get("recalled_memories", [])
+                st.session_state["pii_redacted_types"] = sdata.get("pii_redacted_types", [])
                 st.rerun()
     else:
         st.caption("Click 'Refresh Sessions' to view paused or past diagnostic threads.")
@@ -190,6 +197,8 @@ if submit:
                     st.session_state["order_confirmation"] = data.get("order_confirmation")
                     st.session_state["last_api_url"] = api_url
                     st.session_state["recalled_memories"] = data.get("recalled_memories", [])
+                    st.session_state["pii_redacted_types"] = data.get("pii_redacted_types", [])
+                    st.session_state["feedback_submitted"] = None
                     st.rerun()
 
                 else:
@@ -226,6 +235,7 @@ if pending and st.session_state.get("thread_id"):
                 st.session_state["order_confirmation"] = rdata.get("order_confirmation")
                 st.session_state["hitl_pending"] = None
                 st.session_state["recalled_memories"] = rdata.get("recalled_memories", [])
+                st.session_state["pii_redacted_types"] = rdata.get("pii_redacted_types", [])
                 st.rerun()
             else:
                 st.error(f"Resume Error: {res.text}")
@@ -245,6 +255,7 @@ if pending and st.session_state.get("thread_id"):
                 st.session_state["order_confirmation"] = rdata.get("order_confirmation")
                 st.session_state["hitl_pending"] = None
                 st.session_state["recalled_memories"] = rdata.get("recalled_memories", [])
+                st.session_state["pii_redacted_types"] = rdata.get("pii_redacted_types", [])
                 st.rerun()
             else:
                 st.error(f"Resume Error: {res.text}")
@@ -257,6 +268,10 @@ if order and order.get("success"):
         f"{order.get('part_name')} (`{order.get('part_number')}`) — "
         f"`{order.get('status')}` (${order.get('total_cost_usd', 0):.2f})"
     )
+
+redacted = st.session_state.get("pii_redacted_types") or []
+if redacted:
+    st.info(f"🔒 **Privacy Shield Active:** Redacted sensitive customer data ({', '.join(redacted)}) before AI & cloud processing.")
 
 memories = st.session_state.get("recalled_memories") or []
 if memories:
@@ -275,3 +290,88 @@ if st.session_state.get("last_plan"):
     c1.info(f"🪙 **Tokens**: {u.get('total_tokens', 0):,}")
     c2.info(f"💰 **Est. Cost**: ${u.get('estimated_cost_usd', 0.0):.5f}" if deployment_mode == "CLOUD" else "💰 **Est. Cost**: $0.0000 (Local)")
     c3.info(f"⚡ **Total Time**: {t.get('total_latency_ms', 0):.0f} ms")
+
+    # Phase 7: Technician Feedback Loop (4-space indent: inside 'if st.session_state.get("last_plan"):')
+    st.divider()
+    st.markdown("#### 🧑‍🔧 Rate This Diagnostic Plan")
+    feedback_url = st.session_state.get("last_api_url", "http://localhost:8000/diagnose").replace("/diagnose", "/feedback")
+    fb_comment = st.text_input("Technician Notes (Optional)", placeholder="e.g. Torque spec matched OEM manual", key="fb_comment_input")
+    col_up, col_down = st.columns(2)
+
+    with col_up:
+        if st.button("👍 Accurate & Helpful", use_container_width=True):
+            if st.session_state.get("thread_id"):
+                fr = requests.post(feedback_url, json={"thread_id": st.session_state["thread_id"], "rating": 1, "comment": fb_comment}, timeout=5)
+                if fr.status_code == 200:
+                    st.session_state["feedback_submitted"] = "👍 Saved to Audit Ledger!"
+                    st.rerun()
+
+    with col_down:
+        if st.button("👎 Needs Correction", use_container_width=True):
+            if st.session_state.get("thread_id"):
+                fr = requests.post(feedback_url, json={"thread_id": st.session_state["thread_id"], "rating": 0, "comment": fb_comment}, timeout=5)
+                if fr.status_code == 200:
+                    st.session_state["feedback_submitted"] = "👎 Logged for Review!"
+                    st.rerun()
+
+    if st.session_state.get("feedback_submitted"):
+        st.success(st.session_state["feedback_submitted"])
+
+# Phase 7: Governance & Immutable SHA-256 Audit Ledger Viewer (0-space indent: always visible)
+st.divider()
+with st.expander("🛡️ Enterprise Governance & Immutable Audit Trail", expanded=False):
+    audit_url = st.session_state.get("last_api_url", "http://localhost:8000/diagnose").replace("/diagnose", "/audit")
+    if st.button("🔍 Verify SHA-256 Chain & Load Audit Logs"):
+        try:
+            ar = requests.get(audit_url, timeout=5)
+            if ar.status_code == 200:
+                adata = ar.json()
+                if adata.get("chain_valid"):
+                    st.success(f"🟢 SHA-256 Audit Chain Intact ({adata.get('total_records', 0)} records verified, 0 tampered)")
+                else:
+                    st.error(f"🔴 Tampering Detected on Audit IDs: {adata.get('tampered_ids')}")
+                recs = adata.get("records", [])
+                if recs:
+                    st.dataframe(
+                        [
+                            {
+                                "ID": r["audit_id"],
+                                "Event": r["event_type"],
+                                "Vehicle": r["vehicle_info"],
+                                "DTC": r["dtc_code"],
+                                "Score": f"{r['critic_score']}/10",
+                                "HITL": r["hitl_status"],
+                                "Part": r["part_ordered"],
+                                "PII Masked": r["pii_redacted_types"],
+                                "Feedback": "👍" if r["feedback_rating"] == 1 else ("👎" if r["feedback_rating"] == 0 else "—"),
+                                "SHA-256": r["record_hash"][:12] + "...",
+                            }
+                            for r in recs
+                        ],
+                        use_container_width=True,
+                    )
+                    st.session_state["audit_payload"] = adata
+            else:
+                st.error(f"Audit API Error: {ar.text}")
+        except Exception as ex:
+            st.error(f"Could not connect to audit endpoint: {ex}")
+
+        adata = st.session_state.get("audit_payload")
+        if adata and adata.get("records"):
+            recs = adata["records"]
+            trace_options = {
+                f"Audit #{r['audit_id']} | {r['event_type']} | {r['vehicle_info']} ({r['dtc_code']})": r
+                for r in recs
+            }
+            selected_audit = st.selectbox("🔎 Inspect Node-by-Node Input & Output Trace:", list(trace_options.keys()))
+            chosen = trace_options[selected_audit]
+            node_trace = chosen.get("node_trace") or []
+            if node_trace:
+                for step in node_trace:
+                    with st.expander(f"Step {step['step']}: {step['node']} ({step['latency_ms']} ms)", expanded=False):
+                        st.markdown("**Inputs:**")
+                        st.json(step.get("inputs", {}))
+                        st.markdown("**Outputs:**")
+                        st.json(step.get("outputs", {}))
+            else:
+                st.caption("No node-level trace stored for this entry.")

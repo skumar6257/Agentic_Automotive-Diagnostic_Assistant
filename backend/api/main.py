@@ -12,6 +12,8 @@ from typing import Optional, Dict, Any, List
 from langgraph.types import Command
 from graph.workflow import build_workflow, list_saved_threads
 from infra.factory import factory
+from infra.privacy import sanitize_diagnostic_inputs
+from infra.audit import record_audit_entry, verify_audit_chain, list_audit_records, record_feedback
 
 app = FastAPI(
     title="Agentic Automotive Diagnostic API",
@@ -35,6 +37,11 @@ class ResumeRequest(BaseModel):
     deployment_mode: str = Field("OFFLINE", example="OFFLINE")
     model_name: Optional[str] = None
 
+class FeedbackRequest(BaseModel):
+    thread_id: str
+    rating: int  # 1 = Thumbs Up, 0 = Thumbs Down
+    comment: Optional[str] = ""
+
 class TokenUsageSchema(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -56,6 +63,7 @@ class DiagnosticResponse(BaseModel):
     hitl_pending: Optional[Dict[str, Any]] = None
     order_confirmation: Optional[Dict[str, Any]] = None
     recalled_memories: List[str] = []
+    pii_redacted_types: List[str] = []
 
 def _build_response(final_state: Dict[str, Any], thread_id: str, deployment_mode: str, model_name: Optional[str], override_interrupt: Any = None,) -> DiagnosticResponse:
     """Shared response formatter for /diagnose, /diagnose/resume, and /threads/{thread_id}."""
@@ -97,6 +105,7 @@ def _build_response(final_state: Dict[str, Any], thread_id: str, deployment_mode
             hitl_pending=interrupt_payload,
             order_confirmation=None,
             recalled_memories=final_state.get("long_term_memories") or [],
+            pii_redacted_types=final_state.get("pii_redacted_types") or []
         )
 
     return DiagnosticResponse(
@@ -108,6 +117,7 @@ def _build_response(final_state: Dict[str, Any], thread_id: str, deployment_mode
         hitl_pending=None,
         order_confirmation=final_state.get("order_confirmation"),
         recalled_memories=final_state.get("long_term_memories") or [],
+        pii_redacted_types=final_state.get("pii_redacted_types") or []
     )
 
 # ==========================================
@@ -127,19 +137,28 @@ def diagnose(req: DiagnosticRequest):
 
         workflow = build_workflow()
         thread_id = req.thread_id or str(uuid.uuid4())
+        sanitized = sanitize_diagnostic_inputs(
+            vehicle_info=req.vehicle_info,
+            symptoms=req.symptoms,
+            technician_note=req.technician_note or "",
+        )
         initial_state = {
-            "vehicle_info": req.vehicle_info,
+            "vehicle_info": sanitized["vehicle_info"],
             "dtc_code": req.dtc_code,
-            "symptoms": req.symptoms,
+            "symptoms": sanitized["symptoms"],
             "location": req.location or "Detroit",
             "technician_id": req.technician_id or "tech_mike",
-            "technician_note": req.technician_note or "",
+            "technician_note": sanitized["technician_note"],
+            "pii_redacted_types": sanitized["pii_redacted_types"],
         }
         config = {"recursion_limit": 40, "configurable": {"thread_id": thread_id}}
 
         final_state = workflow.invoke(initial_state, config)
-        return _build_response(final_state, thread_id, req.deployment_mode, req.model_name)
-
+        resp = _build_response(final_state, thread_id, req.deployment_mode, req.model_name)
+        event = "HITL_PAUSED" if resp.status == "awaiting_approval" else "DIAGNOSIS_COMPLETE"
+        record_audit_entry(final_state, thread_id, req.deployment_mode, event_type=event)
+        return resp
+        
     except Exception as e:
         import traceback
         error_details = traceback.format_exc()
@@ -160,7 +179,10 @@ def resume_diagnosis(req: ResumeRequest):
         config = {"recursion_limit": 40, "configurable": {"thread_id": req.thread_id}}
 
         final_state = workflow.invoke(Command(resume={"approved": req.approved}), config)
-        return _build_response(final_state, req.thread_id, req.deployment_mode, req.model_name)
+        resp = _build_response(final_state, req.thread_id, req.deployment_mode, req.model_name)
+        event = "HITL_APPROVED" if req.approved else "HITL_REJECTED"
+        record_audit_entry(final_state, req.thread_id, req.deployment_mode, event_type=event)
+        return resp
 
     except Exception as e:
         import traceback
@@ -202,6 +224,28 @@ def get_thread_state(thread_id: str, deployment_mode: str = "OFFLINE"):
         )
     except HTTPException:
         raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/audit")
+def get_audit_ledger(limit: int = 25):
+    """Returns the immutable SHA-256 diagnostic audit trail + chain integrity check."""
+    try:
+        integrity = verify_audit_chain()
+        records = list_audit_records(limit=limit)
+        return {**integrity, "records": records}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/feedback")
+def submit_feedback(req: FeedbackRequest):
+    """Captures technician 👍/👎 verdict into SQLite Audit Ledger & optional LangSmith."""
+    try:
+        return record_feedback(
+            thread_id=req.thread_id,
+            rating=req.rating,
+            comment=req.comment or "",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

@@ -7,7 +7,8 @@ import sys
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from nemoguardrails import LLMRails, RailsConfig
-from agents.planner import get_llm  # Import your dynamic factory LLM!
+from agents.planner import get_llm  
+from infra.privacy import sanitize_diagnostic_inputs
 
 
 def safety_guardrail_agent(state: dict):
@@ -26,6 +27,20 @@ def safety_guardrail_agent(state: dict):
     config = RailsConfig.from_path(config_path)
     llm = get_llm()
     rails = LLMRails(config, llm=llm)
+
+    # Phase 7: Redact PII/VINs before any guardrail or LLM processing
+    sanitized = sanitize_diagnostic_inputs(
+        vehicle_info=str(state.get("vehicle_info", "")),
+        symptoms=str(state.get("symptoms", "")),
+        technician_note=str(state.get("technician_note", "")),
+    )
+    state["vehicle_info"] = sanitized["vehicle_info"]
+    state["symptoms"] = sanitized["symptoms"]
+    state["technician_note"] = sanitized["technician_note"]
+    existing_redactions = list(state.get("pii_redacted_types") or [])
+    state["pii_redacted_types"] = list(dict.fromkeys(existing_redactions + sanitized["pii_redacted_types"]))
+    if state["pii_redacted_types"]:
+        print(f"-> [Privacy Shield] Masked sensitive fields: {state['pii_redacted_types']}")
 
     user_input = str(state.get('symptoms', ''))
 

@@ -55,3 +55,7 @@ class DiagnosticState(TypedDict):
     node_latencies: Dict[str, float]  # Execution time per node in milliseconds, e.g. {"planner": 1240.5}
     total_latency_ms: float           # Total graph execution latency in milliseconds
     token_usage: Dict[str, Any]       # {"prompt_tokens": int, "completion_tokens": int, "total_tokens": int, "estimated_cost_usd": float, "model_name": str}
+
+    # Phase 7: Governance, Privacy & Audit
+    pii_redacted_types: List[str]     # e.g. ["VIN", "EMAIL", "PHONE"]
+    node_audit_trace: List[Dict[str, Any]]   # Forensic per-node inputs, outputs & latencies
