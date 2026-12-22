@@ -15,6 +15,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from mem0 import Memory
 from agents.planner import get_llm
+from agents.self_evolution import retrieve_evolution_context
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 MEM0_QDRANT_PATH = os.path.join(PROJECT_ROOT, "data", "processed", "mem0_qdrant")
@@ -79,6 +80,13 @@ def memory_recall_agent(state: dict) -> dict:
         print(f"-> [Memory Recall] Notice: {e}. Proceeding without prior semantic memories.")
 
     state["long_term_memories"] = recalled
+    
+    # Phase 8.3: Prepend instant self-evolved Exemplars & Correction Rules
+    evo_rules = retrieve_evolution_context(vehicle_info=vehicle, dtc_code=dtc, limit=3)
+    if evo_rules:
+        print(f"-> [Self-Evolution] Injecting {len(evo_rules)} learned rule(s) into context.")
+    state["long_term_memories"] = evo_rules + recalled
+    
     return state
 
 def memory_store_agent(state: dict) -> dict:

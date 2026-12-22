@@ -1,0 +1,6 @@
+# Optional LoRA / DPO fine-tuning dependencies (install on training host / GPU worker)
+peft>=0.13.0
+trl>=0.12.0
+accelerate>=1.0.0
+# Optional for 4-bit QLoRA on CUDA GPUs:
+# bitsandbytes>=0.44.0

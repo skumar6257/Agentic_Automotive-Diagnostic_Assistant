@@ -1,4 +1,25 @@
-from typing import TypedDict, List, Dict, Any
+import operator
+from typing import Annotated, Any, Dict, List, TypedDict
+
+
+def _merge_dicts(a: Dict[str, Any] | None, b: Dict[str, Any] | None) -> Dict[str, Any]:
+    merged = dict(a or {})
+    merged.update(b or {})
+    return merged
+
+
+def _merge_token_usage(a: Dict[str, Any] | None, b: Dict[str, Any] | None) -> Dict[str, Any]:
+    if not a:
+        return dict(b or {})
+    if not b:
+        return dict(a or {})
+    return {
+        "prompt_tokens": a.get("prompt_tokens", 0) + b.get("prompt_tokens", 0),
+        "completion_tokens": a.get("completion_tokens", 0) + b.get("completion_tokens", 0),
+        "total_tokens": a.get("total_tokens", 0) + b.get("total_tokens", 0),
+        "estimated_cost_usd": round(a.get("estimated_cost_usd", 0.0) + b.get("estimated_cost_usd", 0.0), 6),
+        "model_name": b.get("model_name") or a.get("model_name", "unknown"),
+    }
 
 class DiagnosticState(TypedDict):
     """
@@ -42,7 +63,7 @@ class DiagnosticState(TypedDict):
     critique_feedback: str                  # Actionable critique from Master Inspector
     critic_score: int                       # Quantitative score (1-10)
     verified_plan: str                      # Final approved plan
-    reasoning_traces: Dict[str, str]        # Private <thought> blocks extracted per agent
+    reasoning_traces: Annotated[Dict[str, str], _merge_dicts]        # Private <thought> blocks extracted per agent
     
     # Routing Flags
     safety_cleared: bool      # True = Input passed NeMo safety guardrails
@@ -52,10 +73,10 @@ class DiagnosticState(TypedDict):
     replan_count: int         # Number of critique reflection attempts completed
 
     # Telemetry & Observability
-    node_latencies: Dict[str, float]  # Execution time per node in milliseconds, e.g. {"planner": 1240.5}
-    total_latency_ms: float           # Total graph execution latency in milliseconds
-    token_usage: Dict[str, Any]       # {"prompt_tokens": int, "completion_tokens": int, "total_tokens": int, "estimated_cost_usd": float, "model_name": str}
+    node_latencies: Annotated[Dict[str, float], _merge_dicts]  # Execution time per node in milliseconds, e.g. {"planner": 1240.5}
+    total_latency_ms: Annotated[float, operator.add]           # Total graph execution latency in milliseconds
+    token_usage: Annotated[Dict[str, Any], _merge_token_usage]       # {"prompt_tokens": int, "completion_tokens": int, "total_tokens": int, "estimated_cost_usd": float, "model_name": str}
 
     # Phase 7: Governance, Privacy & Audit
     pii_redacted_types: List[str]     # e.g. ["VIN", "EMAIL", "PHONE"]
-    node_audit_trace: List[Dict[str, Any]]   # Forensic per-node inputs, outputs & latencies
+    node_audit_trace: Annotated[List[Dict[str, Any]], operator.add]   # Forensic per-node inputs, outputs & latencies

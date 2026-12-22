@@ -24,6 +24,7 @@ from agents.mcp_tools import mcp_tool_agent, hitl_authorization_node
 from agents.memory import memory_recall_agent, memory_store_agent
 import time
 from datetime import datetime, timezone
+from typing import Dict,Any
 
 # Singleton checkpointer shared across /diagnose and /diagnose/resume requests
 # CHECKPOINTER = MemorySaver()
@@ -80,18 +81,13 @@ def _compact_preview(val, max_len: int = 400):
 
 def timed_node(node_name: str, node_func):
     """
-    Decorator/Wrapper measuring per-node execution time and capturing
-    forensic Input/Output snapshots for Phase 7 governance auditing.
+    Decorator/Wrapper measuring per-node execution time, isolating delta telemetry
+    for parallel fan-out reducers, and capturing forensic Input/Output audit traces.
     """
-    def wrapper(state: DiagnosticState) -> DiagnosticState:
-        if "node_latencies" not in state or state["node_latencies"] is None:
-            state["node_latencies"] = {}
-        if "total_latency_ms" not in state or state["total_latency_ms"] is None:
-            state["total_latency_ms"] = 0.0
-        if "node_audit_trace" not in state or state["node_audit_trace"] is None:
-            state["node_audit_trace"] = []
+    def wrapper(state: DiagnosticState) -> Dict[str, Any]:
+        existing_latencies = dict(state.get("node_latencies") or {})
+        existing_traces = list(state.get("node_audit_trace") or [])
 
-        # Snapshot inputs & pre-execution previews (before node mutates state)
         before_previews = {
             k: _compact_preview(state.get(k))
             for k in state
@@ -104,41 +100,57 @@ def timed_node(node_name: str, node_func):
             if state.get(k) not in (None, "", [], {})
         }
 
+        # Pass an isolated shallow copy with cleared accumulator fields so parallel nodes return clean deltas
+        working_state = dict(state)
+        working_state["token_usage"] = None
+        working_state["reasoning_traces"] = {}
+        working_state["node_latencies"] = {}
+        working_state["node_audit_trace"] = []
+
         start_time = time.perf_counter()
-        updated_state = node_func(state)
+        updated_state = node_func(working_state)
         elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
-        # Record latency (preserve multiple iterations in reflection loops)
+        # Preserve multiple iterations in reflection loops
         key_name = node_name
         loop_idx = 2
-        while key_name in updated_state["node_latencies"]:
+        while key_name in existing_latencies:
             key_name = f"{node_name} (loop {loop_idx})"
             loop_idx += 1
 
-        updated_state["node_latencies"][key_name] = elapsed_ms
-        updated_state["total_latency_ms"] = round(
-            sum(updated_state["node_latencies"].values()), 2
-        )
+        # Extract ONLY keys produced or changed by this node
+        delta: Dict[str, Any] = {}
+        for k, v in updated_state.items():
+            if k in _SKIP_TRACE_KEYS:
+                continue
+            if k == "reasoning_traces":
+                if v:
+                    delta["reasoning_traces"] = v
+            elif _compact_preview(v) != before_previews.get(k):
+                delta[k] = v
 
-        # Capture exact fields added or modified by this node
+        if updated_state.get("token_usage"):
+            delta["token_usage"] = updated_state["token_usage"]
+
         node_outputs = {
             k: _compact_preview(v)
-            for k, v in updated_state.items()
-            if k not in _SKIP_TRACE_KEYS and _compact_preview(v) != before_previews.get(k)
+            for k, v in delta.items()
+            if k not in _SKIP_TRACE_KEYS
         }
-        trace_list = list(updated_state.get("node_audit_trace") or [])
-        trace_list.append({
-            "step": len(trace_list) + 1,
+
+        delta["node_latencies"] = {key_name: elapsed_ms}
+        delta["total_latency_ms"] = elapsed_ms
+        delta["node_audit_trace"] = [{
+            "step": len(existing_traces) + 1,
             "node": key_name,
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "latency_ms": elapsed_ms,
             "inputs": node_inputs,
             "outputs": node_outputs,
-        })
-        updated_state["node_audit_trace"] = trace_list
+        }]
 
         print(f"⏱️ [{node_name}] Execution time: {elapsed_ms} ms")
-        return updated_state
+        return delta
     return wrapper
 
 
@@ -217,44 +229,28 @@ def build_workflow():
     workflow.add_edge("mcp_tools", "memory_recall")
     workflow.add_edge("memory_recall", "supervisor")
 
-    # 6. Supervisor Specialist Dispatch Routing
+    # 6. Supervisor Specialist Dispatch Routing (True Parallel Fan-Out when BOTH!)
     def supervisor_dispatch_router(state: DiagnosticState):
         decision = state.get("supervisor_decision", "BOTH")
         print(f"-> [Workflow Router] Supervisor dispatched triage to: {decision}")
         if decision == "MECHANICAL":
             return "mechanical_specialist"
-        else:
-            # Both 'ELECTRICAL' and 'BOTH' start with the electrical specialist
+        elif decision == "ELECTRICAL":
             return "electrical_specialist"
-    
+        else:
+            return ["electrical_specialist", "mechanical_specialist"]
+
     workflow.add_conditional_edges(
         "supervisor",
         supervisor_dispatch_router,
         {
             "electrical_specialist": "electrical_specialist",
-            "mechanical_specialist": "mechanical_specialist"
-        }
-    )
-
-    # Electrical specialist routing (if BOTH, proceed to mechanical; else go to synthesizer)
-    def electrical_followup_router(state: DiagnosticState):
-        decision = state.get("supervisor_decision", "BOTH")
-        if decision == "BOTH":
-            return "mechanical_specialist"
-        else:
-            return "master_synthesizer"
-    
-    workflow.add_conditional_edges(
-        "electrical_specialist",
-        electrical_followup_router,
-        {
             "mechanical_specialist": "mechanical_specialist",
-            "master_synthesizer": "master_synthesizer"
-        }
+        },
     )
 
-
-    # Mechanical specialist always leads into synthesis
+    # Both specialists converge directly into Master Synthesizer (Fan-In)
+    workflow.add_edge("electrical_specialist", "master_synthesizer")
     workflow.add_edge("mechanical_specialist", "master_synthesizer")
     workflow.add_edge("master_synthesizer", "critique")
 

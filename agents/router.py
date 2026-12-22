@@ -11,6 +11,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from langchain_core.prompts import ChatPromptTemplate
 from agents.planner import get_llm, update_token_metrics
 from infra.factory import factory
+from agents.schemas import RouterClassification, invoke_structured
 
 def semantic_router_agent(state: dict) -> dict:
     """
@@ -34,21 +35,23 @@ def semantic_router_agent(state: dict) -> dict:
     try:
         # Use fast model for routing classification
         llm = get_llm(tier="fast")
-        chain = prompt | llm
-        response = chain.invoke({
-            "vehicle": vehicle,
-            "dtc": dtc_code,
-            "symptoms": symptoms
-        })
-        llm_config = factory.get_llm_config()
-        update_token_metrics(state, response, llm_config.get("model_name", "unknown"))
-        classification = response.content.strip().upper()
-        if "SIMPLE" in classification:
-            state["query_complexity"] = "SIMPLE"
-            print("-> [Router] Classification: SIMPLE (Routing to fast-path informational response)")
+        parsed, response = invoke_structured(
+            llm,
+            RouterClassification,
+            prompt,
+            {"vehicle": vehicle, "dtc": dtc_code, "symptoms": symptoms},
+        )
+        llm_config = factory.get_llm_config(tier="fast")
+        if response is not None:
+            update_token_metrics(state, response, llm_config.get("model_name", "unknown"))
+
+        if parsed is not None:
+            state["query_complexity"] = parsed.complexity
+            print(f"-> [Router] Structured Classification: {parsed.complexity}")
         else:
-            state["query_complexity"] = "COMPLEX"
-            print("-> [Router] Classification: COMPLEX (Routing to full Hybrid RAG pipeline)")
+            classification = str(getattr(response, "content", "")).strip().upper()
+            state["query_complexity"] = "SIMPLE" if "SIMPLE" in classification else "COMPLEX"
+            print(f"-> [Router] Classification: {state['query_complexity']}")
     except Exception as e:
         # Failsafe: Default to COMPLEX if router encounters an issue
         print(f"-> [Router] Routing error: {e}. Defaulting to COMPLEX.")

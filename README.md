@@ -23,6 +23,7 @@ An enterprise-grade, dual-mode (**Cloud & 100% Offline Edge**) multi-agent AI pl
 * **🧠 Persistent Agentic Memory:** Disk-backed `SqliteSaver` checkpointer (`/threads` multi-day session resume surviving server restarts) paired with **Mem0** long-term semantic memory (`memory_recall` & `memory_store`) for technician preferences and vehicle repair history.
 * **🧪 Automated LLMOps Harness:** 12-case `.jsonl` Golden Dataset (`COMPLEX`, `SIMPLE`, `UNSAFE`), Ragas + behavioral evaluator (`eval/evaluate.py`), deterministic `pytest` regression suite (`tests/`), and GitHub Actions CI/CD quality gate (`.github/workflows/llmops_gate.yml`).
 * **🛡️ Enterprise AI Governance & Audit Trails:** Perimeter PII & ISO-3779 VIN Privacy Shield (`infra/privacy.py`), tamper-evident **SHA-256 hash-chained SQLite Audit Ledger** capturing per-node Inputs/Outputs (`infra/audit.py`), and technician 👍/👎 feedback loop.
+* **⚡ Production Reliability & Dual-Loop Self-Evolution (Phase 8):** Strict **Pydantic Structured Outputs** (`agents/schemas.py`), **parallel fan-out specialists** with live **SSE token/step streaming** (`/diagnose/stream`), instant zero-weight **Self-Evolution** (`agents/self_evolution.py`), and automated **ChatML SFT / DPO Dataset Distillation & LoRA Training** (`training/`).
 
 ---
 
@@ -270,20 +271,43 @@ python -m eval.evaluate --category SIMPLE --limit 2 --skip-ragas
 # Run full Ragas + Behavioral evaluation on Complex RAG cases
 python -m eval.evaluate --category COMPLEX --limit 2
 
-# Run fast deterministic CI/CD regression suite (9 tests across Phases 1-7)
+# Run fast deterministic CI/CD regression suite (12 tests across Phases 1-8)
 pytest tests/ -v
 ```
+
+### 9. 🎓 Dual-Loop Self-Evolution & Model Distillation (Phase 8)
+Instead of risky live weight updates on every chat, the platform combines two complementary learning loops:
+
+1. **Instant Experiential Loop (No Weight Changes):** Whenever a technician submits 👍/👎 via `POST /feedback`, `agents/self_evolution.py` writes `EXEMPLAR` (👍) or `CORRECTION` (👎) lessons into SQLite (`data/processed/self_evolution.db`). On the very next run, `memory_recall_agent` injects those rules ahead of Mem0 memories into the prompt context.
+2. **Offline Batch Distillation Loop (SFT + DPO LoRA):** Mines sanitized Phase 5 `SqliteSaver` checkpoints and Phase 7 `audit_ledger.db` records (already redacted by the Privacy Shield) into ChatML `sft_dataset.jsonl`, DPO `dpo_dataset.jsonl` preference pairs, and a local Ollama `Modelfile`.
+
+```bash
+# 1. Export SFT (ChatML) & DPO preference datasets from verified checkpoints/audit ledger
+python -m training.dataset_exporter
+
+# 2. Verify dataset volume, schemas & Ollama Modelfile generation without training
+python -m training.distill_lora --mode sft --dry-run
+
+# 3. Optional GPU LoRA training (install training extras in a dedicated/GPU environment)
+pip install -r requirements-train.txt
+python -m training.distill_lora --mode sft --min-samples 25
+
+# 4. Optional CPU proof-of-concept FP32 LoRA on a small model (slow; 4-bit QLoRA needs CUDA)
+python -m training.distill_lora --mode sft --min-samples 1 --allow-cpu --base-model Qwen/Qwen2.5-0.5B-Instruct
+```
+*(Always re-run `python -m eval.evaluate` and `pytest tests/ -v` to verify no regressions before promoting any distilled adapter via the generated `Modelfile`.)*
 
 ---
 
 ## 📂 Project Structure
 
-- `agents/` — LangGraph agent nodes (`guardrail.py`, `router.py`, `retrievers.py`, `hyde.py`, `reranker.py`, `mcp_tools.py`, `memory.py`, `supervisor.py`, `specialists.py`, `planner.py`, `search.py`, `thought_parser.py`).
+- `agents/` — LangGraph agent nodes (`guardrail.py`, `schemas.py`, `router.py`, `retrievers.py`, `hyde.py`, `reranker.py`, `mcp_tools.py`, `memory.py`, `self_evolution.py`, `supervisor.py`, `specialists.py`, `planner.py`, `search.py`, `thought_parser.py`).
 - `mcp_servers/` — Standardized MCP `stdio` JSON-RPC bridge (`client.py`), SQLite Parts Inventory server (`parts_inventory_server.py`), and Ambient Weather server (`weather_server.py`).
-- `graph/` — `DiagnosticState` schema (`state.py`) and LangGraph state machine + `SqliteSaver` checkpointer + per-node trace profiler (`workflow.py`).
-- `backend/` — FastAPI gateway (`/diagnose`, `/diagnose/resume`, `/threads`, `/threads/{thread_id}`, `/feedback`, `/audit`).
-- `frontend/` — Streamlit UI with Telemetry sidebar, Saved Session Loader, HITL Approve/Reject controls, Mem0 memory view, and SHA-256 Audit Ledger inspector.
+- `graph/` — `DiagnosticState` schema with `Annotated` merge reducers (`state.py`) and LangGraph state machine + `SqliteSaver` checkpointer + per-node trace profiler (`workflow.py`).
+- `backend/` — FastAPI gateway (`/diagnose`, `/diagnose/stream`, `/diagnose/resume`, `/threads`, `/threads/{thread_id}`, `/feedback`, `/audit`).
+- `frontend/` — Streamlit UI with live SSE streaming progress, Telemetry sidebar, Saved Session Loader, HITL Approve/Reject controls, Mem0 memory view, and SHA-256 Audit Ledger inspector.
 - `infra/` — `InfraFactory`, KV Cache manager, Token Cost calculator, PII/VIN Privacy Shield (`privacy.py`), and SHA-256 Audit Ledger (`audit.py`).
+- `training/` — Offline distillation pipeline (`dataset_exporter.py` for ChatML SFT/DPO pairs & `distill_lora.py` for gated LoRA + Ollama `Modelfile` generation), paired with optional `requirements-train.txt`.
 - `eval/` — 12-case Golden Dataset (`golden_dataset.jsonl`), validator (`dataset_loader.py`), and Ragas evaluation harness (`evaluate.py`).
 - `tests/` — Automated `pytest` regression suite (`test_pipeline_regression.py`).
 - `.github/workflows/` — GitHub Actions CI/CD LLMOps Quality Gate (`llmops_gate.yml`).
@@ -295,7 +319,7 @@ pytest tests/ -v
 ```mermaid
 flowchart TD
     Client["Technician / Streamlit UI"] --> Privacy["7.1 PII & VIN Privacy Shield (infra/privacy.py)"]
-    Privacy --> API["FastAPI Gateway (/diagnose, /diagnose/resume, /threads, /feedback, /audit)"]
+    Privacy --> API["FastAPI Gateway (/diagnose, /diagnose/stream, /diagnose/resume, /threads, /feedback, /audit)"]
     API --> Guard["NeMo Safety Guardrail"]
     Guard -->|Unsafe| Blocked["Safe Refusal Response"]
     Guard -->|Safe| Router{"Semantic Complexity Router"}
@@ -304,12 +328,11 @@ flowchart TD
     Router -->|COMPLEX| Graph["LlamaIndex Neo4j PropertyGraph"] --> HyDE["HyDE Expansion"]
     HyDE --> Vector["Qdrant Top-50 Recall"] --> Rerank["Cross-Encoder Top-3 Re-Ranker"]
     Rerank --> MCP["MCP Tool Bridge (Parts SQLite & Weather)"]
-    MCP --> Recall["Mem0 Semantic Memory Recall"] --> Sup{"Shop Foreman Supervisor"}
+    MCP --> Recall["Mem0 + Self-Evolution Recall"] --> Sup{"Shop Foreman Supervisor"}
     
-    Sup -->|ELECTRICAL / BOTH| Elec["Electrical Specialist"]
-    Sup -->|MECHANICAL| Mech["Mechanical Specialist"]
-    Elec -->|BOTH| Mech
-    Elec -->|ELECTRICAL only| Synth["Master Synthesizer"]
+    Sup -->|ELECTRICAL / BOTH Parallel| Elec["Electrical Specialist"]
+    Sup -->|MECHANICAL / BOTH Parallel| Mech["Mechanical Specialist"]
+    Elec --> Synth["Master Synthesizer"]
     Mech --> Synth
     
     Synth --> Critic{"Quality Critic (1-10 Scale)"}
@@ -317,4 +340,6 @@ flowchart TD
     Critic -->|Score >= 8 or Pass 2/2| HITL{"HITL Authorization Gate<br/>(interrupt + SqliteSaver)"}
     
     HITL -->|Approve / Reject| MemStore["Mem0 Semantic Memory Store"] --> Audit["7.2-7.3 SHA-256 Audit Ledger + 👍/👎 Feedback"]
+    Audit -->|Phase 8.3 Fast Loop| Recall
+    Audit -->|Phase 8.4 Slow Loop| Distill["Offline SFT/DPO Distillation & LoRA (training/)"]
 ```

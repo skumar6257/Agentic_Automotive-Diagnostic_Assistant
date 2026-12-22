@@ -198,3 +198,42 @@ def test_audit_ledger_hash_chain_and_feedback(tmp_path):
     res = verify_audit_chain(db_file)
     assert res["chain_valid"] is False
     assert 1 in res["tampered_ids"]
+
+def test_phase8_structured_output_schemas():
+    """Phase 8.1: Pydantic structured schemas validate Router, Supervisor, and Critique payloads."""
+    from agents.schemas import CritiqueVerdict, RouterClassification, SupervisorTriage
+
+    r = RouterClassification(reasoning="Conceptual question", complexity="SIMPLE")
+    s = SupervisorTriage(reasoning="Needs both domains", decision="BOTH")
+    c = CritiqueVerdict(reasoning="Grounded in OEM steps", score=9, status="APPROVED", feedback="Pass")
+    assert r.complexity == "SIMPLE"
+    assert s.decision == "BOTH"
+    assert c.score == 9 and c.status == "APPROVED"
+
+
+def test_phase8_self_evolution_loop(tmp_path):
+    """Phase 8.3: 👍/👎 feedback stores Exemplars & Correction Rules and recalls them immediately."""
+    from agents.self_evolution import learn_from_feedback, retrieve_evolution_context
+
+    db = str(tmp_path / "test_evo.db")
+    learn_from_feedback("t1", 1, "Prefer Nm specs", "2018 Toyota Camry", "P0300", "Check ignition coils.", db_path=db)
+    learn_from_feedback("t2", 0, "Verify fuel pressure first", "2018 Toyota Camry", "P0300", "", db_path=db)
+
+    rules = retrieve_evolution_context("2018 Toyota Camry", "P0300", db_path=db)
+    assert len(rules) == 2
+    assert any("Self-Evolved Exemplar" in r for r in rules)
+    assert any("Self-Evolved Correction Rule" in r for r in rules)
+
+
+def test_phase8_distillation_exporter(tmp_path):
+    """Phase 8.4: Distillation exporter produces valid ChatML SFT JSONL & Modelfile."""
+    from training.dataset_exporter import export_training_datasets
+    from training.distill_lora import generate_ollama_modelfile
+
+    out_dir = str(tmp_path / "training_out")
+    res = export_training_datasets(output_dir=out_dir)
+    assert os.path.exists(res["sft_path"])
+    assert os.path.exists(res["dpo_path"])
+
+    modelfile = generate_ollama_modelfile(output_dir=out_dir)
+    assert os.path.exists(modelfile)

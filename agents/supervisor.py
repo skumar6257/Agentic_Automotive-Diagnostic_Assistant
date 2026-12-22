@@ -10,6 +10,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from agents.planner import get_llm, update_token_metrics
 from agents.thought_parser import parse_thought_and_content
 from infra.factory import factory
+from agents.schemas import SupervisorTriage, invoke_structured
 
 def supervisor_agent(state: dict) -> dict:
     """
@@ -40,25 +41,29 @@ Topology: {topology}
 Triage Decision:""")
     ])
     llm = get_llm(tier="fast")
-    chain = prompt | llm
-    response = chain.invoke({
-        "vehicle": vehicle,
-        "dtc": dtc,
-        "symptoms": symptoms,
-        "topology": topology
-    })
-    # Track tokens
+    parsed, response = invoke_structured(
+        llm,
+        SupervisorTriage,
+        prompt,
+        {"vehicle": vehicle, "dtc": dtc, "symptoms": symptoms, "topology": topology},
+    )
     llm_config = factory.get_llm_config(tier="fast")
-    update_token_metrics(state, response, llm_config.get("model_name", "unknown"))
-    # Extract thought and decision
-    thought_trace, decision_raw = parse_thought_and_content(response.content)
-    decision = decision_raw.strip().upper()
-    if "ELECTRICAL" in decision and "BOTH" not in decision:
-        final_decision = "ELECTRICAL"
-    elif "MECHANICAL" in decision and "BOTH" not in decision:
-        final_decision = "MECHANICAL"
+    if response is not None:
+        update_token_metrics(state, response, llm_config.get("model_name", "unknown"))
+
+    if parsed is not None:
+        final_decision = parsed.decision
+        thought_trace = parsed.reasoning
     else:
-        final_decision = "BOTH"
+        thought_trace, decision_raw = parse_thought_and_content(str(getattr(response, "content", "")))
+        decision = decision_raw.strip().upper()
+        if "ELECTRICAL" in decision and "BOTH" not in decision:
+            final_decision = "ELECTRICAL"
+        elif "MECHANICAL" in decision and "BOTH" not in decision:
+            final_decision = "MECHANICAL"
+        else:
+            final_decision = "BOTH"
+
     state["supervisor_decision"] = final_decision
     state["reasoning_traces"]["supervisor"] = thought_trace
     print(f"-> [Supervisor] Triage Decision: {final_decision}")

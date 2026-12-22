@@ -14,6 +14,9 @@ from graph.workflow import build_workflow, list_saved_threads
 from infra.factory import factory
 from infra.privacy import sanitize_diagnostic_inputs
 from infra.audit import record_audit_entry, verify_audit_chain, list_audit_records, record_feedback
+import json
+from fastapi.responses import StreamingResponse
+from agents.self_evolution import learn_from_feedback
 
 app = FastAPI(
     title="Agentic Automotive Diagnostic API",
@@ -164,6 +167,71 @@ def diagnose(req: DiagnosticRequest):
         error_details = traceback.format_exc()
         raise HTTPException(status_code=500, detail=f"{str(e)} || Traceback: {error_details}")
 
+@app.post("/diagnose/stream")
+def diagnose_stream(req: DiagnosticRequest):
+    """
+    Phase 8.2 SSE Endpoint: Streams live node completion events to Streamlit,
+    then emits the final DiagnosticResponse (or awaiting_approval HITL pause).
+    """
+    def event_generator():
+        try:
+            factory.deployment_mode = req.deployment_mode
+            factory.model_override = req.model_name
+            os.environ["DEPLOYMENT_MODE"] = req.deployment_mode
+
+            workflow = build_workflow()
+            thread_id = req.thread_id or str(uuid.uuid4())
+            sanitized = sanitize_diagnostic_inputs(
+                vehicle_info=req.vehicle_info,
+                symptoms=req.symptoms,
+                technician_note=req.technician_note or "",
+            )
+            initial_state = {
+                "vehicle_info": sanitized["vehicle_info"],
+                "dtc_code": req.dtc_code,
+                "symptoms": sanitized["symptoms"],
+                "location": req.location or "Detroit",
+                "technician_id": req.technician_id or "tech_mike",
+                "technician_note": sanitized["technician_note"],
+                "pii_redacted_types": sanitized["pii_redacted_types"],
+            }
+            config = {"recursion_limit": 40, "configurable": {"thread_id": thread_id}}
+
+            for update in workflow.stream(initial_state, config, stream_mode="updates"):
+                for node_name, node_data in update.items():
+                    if node_name == "__interrupt__":
+                        continue
+                    lat_map = (node_data or {}).get("node_latencies") or {}
+                    lat_val = next(iter(lat_map.values()), 0.0) if isinstance(lat_map, dict) else 0.0
+                    evt = {"event": "node_complete", "node": node_name, "latency_ms": lat_val}
+                    yield f"data: {json.dumps(evt)}\n\n"
+
+            snap = workflow.get_state(config)
+            final_state = dict(snap.values) if snap and snap.values else {}
+            interrupt_payload = None
+            if snap and snap.next and snap.tasks:
+                for task in snap.tasks:
+                    if getattr(task, "interrupts", None):
+                        intr = task.interrupts[0]
+                        interrupt_payload = intr.value if hasattr(intr, "value") else intr
+                        break
+
+            resp = _build_response(
+                final_state,
+                thread_id,
+                req.deployment_mode,
+                req.model_name,
+                override_interrupt=interrupt_payload,
+            )
+            event_type = "HITL_PAUSED" if resp.status == "awaiting_approval" else "DIAGNOSIS_COMPLETE"
+            record_audit_entry(final_state, thread_id, req.deployment_mode, event_type=event_type)
+
+            yield f"data: {json.dumps({'event': 'final', 'payload': resp.model_dump()})}\n\n"
+        except Exception as e:
+            yield f"data: {json.dumps({'event': 'error', 'detail': str(e)})}\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
 
 @app.post("/diagnose/resume", response_model=DiagnosticResponse)
 def resume_diagnosis(req: ResumeRequest):
@@ -239,13 +307,27 @@ def get_audit_ledger(limit: int = 25):
 
 @app.post("/feedback")
 def submit_feedback(req: FeedbackRequest):
-    """Captures technician 👍/👎 verdict into SQLite Audit Ledger & optional LangSmith."""
+    """Captures technician 👍/👎 verdict into Audit Ledger & triggers instant Self-Evolution."""
     try:
-        return record_feedback(
+        audit_res = record_feedback(
             thread_id=req.thread_id,
             rating=req.rating,
             comment=req.comment or "",
         )
+
+        # Extract saved vehicle/DTC/plan from SqliteSaver checkpoint for Self-Evolution
+        wf = build_workflow()
+        snap = wf.get_state({"configurable": {"thread_id": req.thread_id}})
+        vals = dict(snap.values) if snap and snap.values else {}
+
+        evo_rule = learn_from_feedback(
+            thread_id=req.thread_id,
+            rating=req.rating,
+            comment=req.comment or "",
+            vehicle_info=vals.get("vehicle_info", ""),
+            dtc_code=vals.get("dtc_code", ""),
+            verified_plan=vals.get("verified_plan") or vals.get("preliminary_plan") or "",
+        )
+        return {**audit_res, "evolution_rule": evo_rule}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-

@@ -14,6 +14,7 @@ from agents.thought_parser import parse_thought_and_content
 
 from langchain_google_vertexai import ChatVertexAI
 from langchain_openai import ChatOpenAI
+from agents.schemas import CritiqueVerdict, invoke_structured
 
 def get_llm(cache_id=None, tier: str = "reasoning"):
     """
@@ -180,31 +181,36 @@ def critique_agent(state: dict):
         Audit and score the plan:""")
     ])
 
-    chain = prompt | llm
+    parsed, response = invoke_structured(
+        llm,
+        CritiqueVerdict,
+        prompt,
+        {
+            "manuals": state.get("retrieved_manuals", []),
+            "web_results": state.get("web_search_results", "None"),
+            "parts_inventory": state.get("parts_inventory", []),
+            "plan": state.get("preliminary_plan"),
+        },
+    )
 
-    response = chain.invoke({
-        "manuals": state.get("retrieved_manuals", []),
-        "web_results": state.get("web_search_results", "None"),
-        "parts_inventory": state.get("parts_inventory", []),
-        "plan": state.get("preliminary_plan")
-    })
-
-    # Intercept token usage from Critique LLM
     llm_config = factory.get_llm_config()
-    update_token_metrics(state, response, llm_config.get("model_name", "unknown"))
+    if response is not None:
+        update_token_metrics(state, response, llm_config.get("model_name", "unknown"))
 
-    # Extract thought and cleaned feedback
-    thought_trace, feedback = parse_thought_and_content(response.content)
-    state["reasoning_traces"]["critique"] = thought_trace
-    state["critique_feedback"] = feedback
-
-    # Increment persisted replan counter inside the node
     replan_count = state.get("replan_count", 0) + 1
     state["replan_count"] = replan_count
 
-    # Extract numeric score using regex
-    score_match = re.search(r"SCORE:\s*(\d+)", feedback, re.IGNORECASE)
-    critic_score = int(score_match.group(1)) if score_match else 7
+    if parsed is not None:
+        thought_trace = parsed.reasoning
+        feedback = f"STATUS: {parsed.status}\nFEEDBACK: {parsed.feedback}"
+        critic_score = parsed.score
+    else:
+        thought_trace, feedback = parse_thought_and_content(str(getattr(response, "content", "")))
+        score_match = re.search(r"SCORE:\s*(\d+)", feedback, re.IGNORECASE)
+        critic_score = int(score_match.group(1)) if score_match else 7
+
+    state["reasoning_traces"]["critique"] = thought_trace
+    state["critique_feedback"] = feedback
     state["critic_score"] = critic_score
     print(f"-> [Critique Agent] Quality Score: {critic_score}/10 (Pass {replan_count}/2)")
     # Routing evaluation: Threshold is 8/10

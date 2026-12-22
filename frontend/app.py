@@ -2,6 +2,7 @@ import streamlit as st
 import requests
 import os
 from dotenv import load_dotenv
+import json
                 
 load_dotenv()
 
@@ -158,7 +159,7 @@ if submit:
     if not vehicle_info or not dtc_code or not symptoms:
         st.warning("Please fill out all fields.")
     else:
-        with st.spinner("Agents are traversing Knowledge Graphs and Manuals... (This may take a minute on CPU)"):
+        with st.status("🚀 Launching Multi-Agent Diagnostic Pipeline...", expanded=True) as status_box:
             try:
                 payload = {
                     "vehicle_info": vehicle_info,
@@ -168,28 +169,34 @@ if submit:
                     "technician_id": technician_id or "tech_mike",
                     "technician_note": technician_note or "",
                     "deployment_mode": deployment_mode,
-                    "model_name": model_name
+                    "model_name": model_name,
                 }
 
-                # Call our FastAPI backend
-                # response = requests.post("http://localhost:8000/diagnose", json=payload)
-                # response = requests.post("https://agentic-diagnostic-api-qlbqtryffq-uc.a.run.app/diagnose", json=payload)
-
-                # 1. Dynamically select the API URL based on the UI toggle!
                 if deployment_mode == "CLOUD":
                     api_url = os.getenv("CLOUD_API_URL")
-                    # api_url = os.getenv("LOCAL_API_URL", "http://localhost:8000/diagnose")
                 else:
                     api_url = os.getenv("LOCAL_API_URL", "http://localhost:8000/diagnose")
-                
-                # 2. Call the dynamically selected backend
-                response = requests.post(api_url, json=payload)
 
+                stream_url = api_url.rstrip("/") + "/stream"
+                data = None
 
-                if response.status_code == 200:
-                    data = response.json()
+                with requests.post(stream_url, json=payload, stream=True) as response:
+                    if response.status_code != 200:
+                        st.error(f"Backend Error: {response.text}")
+                    else:
+                        for line in response.iter_lines(decode_unicode=True):
+                            if not line or not line.startswith("data: "):
+                                continue
+                            msg = json.loads(line[6:])
+                            if msg.get("event") == "node_complete":
+                                status_box.write(f"✅ **{msg['node']}** finished (`{msg.get('latency_ms', 0):.0f} ms`)")
+                            elif msg.get("event") == "final":
+                                data = msg["payload"]
+                            elif msg.get("event") == "error":
+                                st.error(f"Stream Error: {msg.get('detail')}")
 
-                    # Save telemetry and HITL state to session state for persistence across reruns
+                if data:
+                    status_box.update(label="✅ Diagnostic Pipeline Complete!", state="complete", expanded=False)
                     st.session_state["last_telemetry"] = data.get("telemetry")
                     st.session_state["last_plan"] = data.get("diagnostic_plan", "No plan returned.")
                     st.session_state["thread_id"] = data.get("thread_id")
@@ -200,9 +207,6 @@ if submit:
                     st.session_state["pii_redacted_types"] = data.get("pii_redacted_types", [])
                     st.session_state["feedback_submitted"] = None
                     st.rerun()
-
-                else:
-                    st.error(f"Backend Error: {response.text}")
 
             except Exception as e:
                 st.error(f"Failed to connect to backend. True Error: {str(e)}")
