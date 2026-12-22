@@ -323,23 +323,23 @@ flowchart TD
     API --> Guard["NeMo Safety Guardrail"]
     Guard -->|Unsafe| Blocked["Safe Refusal Response"]
     Guard -->|Safe| Router{"Semantic Complexity Router"}
-    
-    Router -->|SIMPLE| Fast["Fast-Path LLM (Flash / Llama 3.2)"] --> Audit
+
+    Router -->|SIMPLE| Fast["Fast-Path LLM (Flash / Llama 3.2)"] --> Audit["7.2-7.3 SHA-256 Audit Ledger and Feedback"]
     Router -->|COMPLEX| Graph["LlamaIndex Neo4j PropertyGraph"] --> HyDE["HyDE Expansion"]
     HyDE --> Vector["Qdrant Top-50 Recall"] --> Rerank["Cross-Encoder Top-3 Re-Ranker"]
-    Rerank --> MCP["MCP Tool Bridge (Parts SQLite & Weather)"]
+    Rerank --> MCP["MCP Tool Bridge (Parts SQLite and Weather)"]
     MCP --> Recall["Mem0 + Self-Evolution Recall"] --> Sup{"Shop Foreman Supervisor"}
-    
-    Sup -->|ELECTRICAL / BOTH Parallel| Elec["Electrical Specialist"]
-    Sup -->|MECHANICAL / BOTH Parallel| Mech["Mechanical Specialist"]
+
+    Sup -->|ELECTRICAL or BOTH| Elec["Electrical Specialist"]
+    Sup -->|MECHANICAL or BOTH| Mech["Mechanical Specialist"]
     Elec --> Synth["Master Synthesizer"]
     Mech --> Synth
-    
+
     Synth --> Critic{"Quality Critic (1-10 Scale)"}
-    Critic -->|Score < 8 & No Web| Web["Web Search Fallback (ddgs)"] --> Synth
-    Critic -->|Score >= 8 or Pass 2/2| HITL{"HITL Authorization Gate<br/>(interrupt + SqliteSaver)"}
-    
-    HITL -->|Approve / Reject| MemStore["Mem0 Semantic Memory Store"] --> Audit["7.2-7.3 SHA-256 Audit Ledger + 👍/👎 Feedback"]
+    Critic -->|Score below 8 and No Web| Web["Web Search Fallback (ddgs)"] --> Synth
+    Critic -->|Score 8+ or Pass 2 of 2| HITL{"HITL Authorization Gate (interrupt + SqliteSaver)"}
+
+    HITL -->|Approve or Reject| MemStore["Mem0 Semantic Memory Store"] --> Audit
     Audit -->|Phase 8.3 Fast Loop| Recall
-    Audit -->|Phase 8.4 Slow Loop| Distill["Offline SFT/DPO Distillation & LoRA (training/)"]
+    Audit -->|Phase 8.4 Slow Loop| Distill["Offline SFT/DPO Distillation and LoRA (training/)"]
 ```
